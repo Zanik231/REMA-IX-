@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+config/rema_config.bat
+exports/*
+!exports/.gitkeep
+logs/*
+!logs/.gitkeep
+.pg-test/
+/config/cian-cookie.txt
+/config/cian-sale.json
+/config/cian-rent.json
+/backup/

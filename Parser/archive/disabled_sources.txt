@@ -1,0 +1,288 @@
+# ОТКЛЮЧЕНО В ПИЛОТЕ: ЦИАН и Авито
+# Код ниже писал в старую таблицу land_plots_report через build_row()
+# (которой больше нет) и искал ЗЕМЕЛЬНЫЕ участки. Для подключения нужно
+# переписать под коммерческую недвижимость и под DbWriter.
+# ══════════════════════════════════════════════════════════════════════
+#
+# # ─── Поток 2: CIAN ───
+#
+# def _build_cian_row_from_html(card, now_str):
+#     title_el = card.select_one('[data-name="TitleComponent"]')
+#     title = sanitize_text(title_el.get_text(" ", strip=True)) if title_el else ""
+#
+#     link = card.select_one('a[href*="/sale/suburban/"]')
+#     if not link:
+#         link = card.select_one('a[data-name="TitleComponent"]')
+#     if not link:
+#         return None
+#
+#     href = link["href"]
+#     c_url = href if href.startswith("http") else f"https://tomsk.cian.ru{href}"
+#     c_url = normalize_url(c_url)   # ← убираем ?context=...
+#
+#     c_text = sanitize_text(card.get_text(separator=" ", strip=True))
+#
+#     price = None
+#     for sel in [
+#         '[data-mark="MainPrice"]',
+#         'span[color="text-primary-default"]',
+#         '[data-testid="price"]',
+#     ]:
+#         el = card.select_one(sel)
+#         if el:
+#             price = to_float(el.get_text())
+#             if price:
+#                 break
+#
+#     m_a = re.search(r"(\d+([.,]\d+)?)\s*сот", c_text, re.I)
+#     area = float(m_a.group(1).replace(",", ".")) if m_a else None
+#
+#     addr = "Томская область"
+#     for sel in ['[data-name="GeoLabel"]', '[data-name="Geo"]', 'a[href*="/cat.php?"]']:
+#         el = card.select_one(sel)
+#         if el:
+#             t = el.get_text(strip=True)
+#             if t and len(t) > 3:
+#                 addr = t
+#                 break
+#
+#     full_ctx = sanitize_text(f"{title} {addr} {c_text}", 700)
+#
+#     if looks_like_housing(title, full_ctx):
+#         return None
+#     if is_rental(title, full_ctx):
+#         return None
+#     if area is None:
+#         return None
+#
+#     district = extract_district(f"{addr} {full_ctx}") or "Томский район"
+#     locality = extract_locality(addr) or "г. Томск"
+#     date_published = parse_published_date(c_text) or today_iso()
+#
+#     return build_row(
+#         source="cian", url=c_url,
+#         date_published=date_published,
+#         district=district, locality=locality, address=addr,
+#         price=price, area=area,
+#         category=extract_category(full_ctx), vri=extract_vri(full_ctx),
+#         cadastral=extract_cadastral(full_ctx),
+#         gas=check_feature(full_ctx, ["газ", "газификац"]),
+#         electricity=check_feature(full_ctx, ["электр", "свет", "квт", "220", "380"]),
+#         water=check_feature(full_ctx, ["водопровод", "скважин", "вода", "водоснабж"]),
+#         house=check_feature(full_ctx, ["дом", "домик", "баня"]),
+#         description=sanitize_text(full_ctx, 700),
+#         contact="Собственник на Циан",
+#     )
+#
+#
+# def worker_cian(max_pages=PAGES_CIAN, seeds=None):
+#     from curl_cffi import requests as cureq
+#
+#     seeds = seeds or CIAN_SEEDS
+#     print("[Старт] Поток CIAN (земельные участки)...")
+#     session = cureq.Session(impersonate="chrome120")
+#     headers = {
+#         "Accept-Language": "ru-RU,ru;q=0.9",
+#         "Referer": "https://tomsk.cian.ru/",
+#     }
+#     now_str = now_iso()
+#     seen = set()
+#     rows = []
+#
+#     for seed in seeds:
+#         empty_streak = 0
+#         for p in range(1, max_pages + 1):
+#             sep = "&" if "?" in seed else "?"
+#             url = seed if p == 1 else f"{seed}{sep}p={p}"
+#             text = _fetch_with_retry(session, url, headers)
+#             if not text:
+#                 break
+#
+#             soup = BeautifulSoup(text, "html.parser")
+#             cards = soup.select(
+#                 'article[data-name="CardComponent"], [data-testid="offer-card"]'
+#             )
+#             if not cards:
+#                 print(f"[CIAN] {seed.split('/')[-2] or seed} стр.{p}: карточек нет, стоп.")
+#                 break
+#
+#             new = 0
+#             for card in cards:
+#                 row = _build_cian_row_from_html(card, now_str)
+#                 if not row:
+#                     continue
+#                 if row[1] in seen:
+#                     continue
+#                 seen.add(row[1])
+#                 rows.append(row)
+#                 new += 1
+#
+#             print(f"[CIAN] стр.{p}: карточек {len(cards)}, новых {new} (всего {len(rows)})")
+#
+#             empty_streak = empty_streak + 1 if new == 0 else 0
+#             if empty_streak >= MAX_EMPTY_PAGES:
+#                 print("[CIAN] страницы без новых карточек — стоп по этому seed.")
+#                 break
+#             time.sleep(SLEEP_BETWEEN_CIAN)
+#
+#     print(f"[Финиш] CIAN: {len(rows)} объектов.")
+#     return rows
+#
+#
+# # ─── Поток 3: Avito ───
+#
+# def _build_avito_row(card, now_str):
+#     link_el = card.select_one('a[data-marker="item-title"]')
+#     if not link_el:
+#         return None
+#     href = link_el.get("href")
+#     c_url = f"https://www.avito.ru{href}" if href.startswith("/") else href
+#     c_url = normalize_url(c_url)   # ← убираем ?context=...
+#     title = sanitize_text(link_el.get_text(strip=True))
+#
+#     price = None
+#     p_meta = card.select_one('meta[itemprop="price"]')
+#     if p_meta:
+#         price = to_float(p_meta.get("content"))
+#     if not price:
+#         p_box = card.select_one('[data-marker="item-price"]')
+#         if p_box:
+#             price = to_float(p_box.get_text())
+#
+#     card_text = sanitize_text(card.get_text(" ", strip=True))
+#     full_ctx = sanitize_text(f"{title} {card_text}", 700)
+#
+#     if looks_like_housing(title, full_ctx):
+#         return None
+#     if is_rental(title, full_ctx):
+#         return None
+#
+#     area = None
+#     m_a = re.search(r"(\d+(?:[.,]\d+)?)\s*сот", full_ctx, re.I)
+#     if m_a:
+#         area = to_float(m_a.group(1))
+#     if area is None:
+#         return None
+#
+#     geo_el = None
+#     for sel in [
+#         '[itemprop="address"]',
+#         '[data-marker="item-address"]',
+#         'a[data-marker="item-address"]',
+#         '[class*="geo-root"]',
+#         '[class*="geo-"]',
+#     ]:
+#         geo_el = card.select_one(sel)
+#         if geo_el and len(geo_el.get_text(strip=True)) > 3:
+#             break
+#         geo_el = None
+#
+#     if geo_el:
+#         addr = geo_el.get_text(strip=True)
+#     else:
+#         m_addr = re.search(
+#             r"(Томская область[,\s]+[^|]{0,80}|Томск[,\s]+[^|]{0,60})",
+#             card_text,
+#         )
+#         addr = m_addr.group(1).strip() if m_addr else "Томская область"
+#
+#     district = extract_district(f"{addr} {full_ctx}") or "Томский район"
+#     locality = extract_locality(addr) or "г. Томск"
+#     date_published = parse_published_date(card_text) or today_iso()
+#
+#     return build_row(
+#         source="avito", url=c_url,
+#         date_published=date_published,
+#         district=district, locality=locality, address=addr,
+#         price=price, area=area,
+#         category=extract_category(full_ctx), vri=extract_vri(full_ctx),
+#         cadastral=extract_cadastral(full_ctx),
+#         gas=check_feature(full_ctx, ["газ", "газификац"]),
+#         electricity=check_feature(full_ctx, ["электр", "свет", "квт", "220", "380"]),
+#         water=check_feature(full_ctx, ["водопровод", "скважин", "вода", "водоснабж"]),
+#         house=check_feature(full_ctx, ["дом", "домик", "баня"]),
+#         description=sanitize_text(full_ctx, 700),
+#         contact="Продавец на Авито",
+#     )
+#
+#
+# async def _async_worker_avito(max_pages=PAGES_AVITO, seeds=None):
+#     from playwright.async_api import async_playwright
+#
+#     seeds = seeds or AVITO_SEEDS
+#     now_str = now_iso()
+#     rows = []
+#     seen = set()
+#
+#     async with async_playwright() as p:
+#         browser = await p.chromium.launch(
+#             headless=False,
+#             args=["--disable-blink-features=AutomationControlled"],
+#         )
+#         ctx = await browser.new_context(
+#             locale="ru-RU", viewport={"width": 1366, "height": 768}
+#         )
+#         page = await ctx.new_page()
+#
+#         for seed in seeds:
+#             empty_streak = 0
+#             for p_idx in range(1, max_pages + 1):
+#                 try:
+#                     url = seed if p_idx == 1 else f"{seed}?p={p_idx}"
+#                     await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+#                     await page.wait_for_timeout(3000)
+#                     await page.mouse.wheel(0, 3000)
+#                     await page.wait_for_timeout(2000)
+#
+#                     content = await page.content()
+#
+#                     if "Доступ ограничен" in content or "Подтвердите" in content:
+#                         print("[Avito] IP заблокирован (доступ ограничен). "
+#                               "Пропускаю Avito, нужны прокси.")
+#                         break
+#
+#                     soup = BeautifulSoup(content, "html.parser")
+#                     items = soup.select('div[data-marker="item"]')
+#                     if not items:
+#                         print(f"[Avito] стр.{p_idx}: карточек не найдено.")
+#                         break
+#
+#                     new = 0
+#                     for card in items:
+#                         row = _build_avito_row(card, now_str)
+#                         if not row:
+#                             continue
+#                         if row[1] in seen:
+#                             continue
+#                         seen.add(row[1])
+#                         rows.append(row)
+#                         new += 1
+#
+#                     print(f"[Avito] стр.{p_idx}: items {len(items)}, новых {new} "
+#                           f"(всего {len(rows)})")
+#
+#                     empty_streak = empty_streak + 1 if new == 0 else 0
+#                     if empty_streak >= MAX_EMPTY_PAGES:
+#                         print("[Avito] страницы без новых карточек — стоп по этому seed.")
+#                         break
+#
+#                     await page.wait_for_timeout(int(SLEEP_BETWEEN_AVITO * 1000))
+#                 except Exception as e:
+#                     print(f"[Avito] Ошибка: {e}")
+#                     break
+#
+#         await browser.close()
+#     return rows
+#
+#
+# def worker_avito(max_pages=PAGES_AVITO, seeds=None):
+#     print("[Старт] Поток Avito (земельные участки)...")
+#     rows = asyncio.run(_async_worker_avito(max_pages, seeds))
+#     print(f"[Финиш] Avito: {len(rows)} объектов.")
+#     return rows
+#
+# # В main() раньше было:
+# # if "cian" in sources:
+# #     jobs["cian"] = (worker_cian, (args.cian_pages,), {})
+# # if "avito" in sources:
+# #     jobs["avito"] = (worker_avito, (args.avito_pages,), {})

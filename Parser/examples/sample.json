@@ -1,0 +1,30 @@
+[
+  {
+    "source_platform.name": "Ру09",
+    "market_supply.external_obj_id": "example",
+    "market_supply.link_url": "https://www.tomsk.ru09.ru/realty?subaction=detail&id=example",
+    "market_supply.title": "Сдам офисное помещение",
+    "market_supply.operation_kind": "rent",
+    "market_supply.date_publication": "2026-11-01T00:00:00+07:00",
+    "market_supply.date_last": "2026-11-01T12:00:00+07:00",
+    "market_supply.verification_status": "found",
+    "market_supply.source_area_unit": "sq_m",
+    "market_supply.floor_number": 0,
+    "market_supply.is_active": true,
+    "market_supply.delisted_at": null,
+    "object_type.name": "Офис",
+    "object_profile.total_area": 75.6,
+    "region.name": "Томская область",
+    "district_or_okrug.name": "Октябрьский район",
+    "settlement.name": "г. Томск",
+    "address.street": "Иркутский тракт",
+    "address.house_number": "12",
+    "price_history.date_recording": "2026-11-01T12:00:00+07:00",
+    "price_history.price_amount": 1200.0,
+    "price_history.price_basis": "per_sqm",
+    "price_history.rent_period": "year",
+    "wall_material.name": "Кирпич",
+    "spec_building.total_floors": 9,
+    "spec_market_deal.renovation_state": "в хорошем состоянии"
+  }
+]
