@@ -7,6 +7,7 @@ from math import isfinite
 from pathlib import Path
 from xml.sax.saxutils import escape as xml_escape, quoteattr
 from .settings import PROJECT_ROOT
+from .renovation import normalize_renovation_state
 from .records import (
     STATUS_DB_CODE,
     STATUS_FOUND,
@@ -46,13 +47,18 @@ EXPORT_MAPPING = {
     "settlement.name": "settlement",
     "address.street": "street",
     "address.house_number": "house_number",
+    "address.latitude": "latitude",
+    "address.longitude": "longitude",
     "price_history.date_recording": "price_recorded_at",
     "price_history.price_amount": "price",
     "price_history.price_basis": "price_basis",
     "price_history.rent_period": "rent_period",
+    "price_history.source_price_per_m2": "source_price_per_m2",
+    "price_history.source_price_per_m2_rent_period": "source_price_per_m2_rent_period",
     "wall_material.name": "wall_material",
     "spec_building.total_floors": "floors_total",
     "spec_market_deal.renovation_state": "finish_state",
+    "object_view.name": "object_view",
 }
 EXPORT_FIELDS = list(EXPORT_MAPPING)
 
@@ -174,9 +180,9 @@ def db_export_row(record):
     row["price_history.date_recording"] = record.get("checked_at") if has_price else None
     row["price_history.price_basis"] = record.get("price_basis") if has_price else None
     row["price_history.rent_period"] = record.get("rent_period") if has_price and record.get("operation_kind") == "rent" else None
-    for column, limit in (("address.street", 255), ("address.house_number", 30),
-                          ("spec_market_deal.renovation_state", 150)):
+    for column, limit in (("address.street", 255), ("address.house_number", 30)):
         row[column] = clip(row[column], limit)
+    row["spec_market_deal.renovation_state"] = normalize_renovation_state(row["spec_market_deal.renovation_state"])
     return {key: _jsonable(value) for key, value in row.items()}
 
 

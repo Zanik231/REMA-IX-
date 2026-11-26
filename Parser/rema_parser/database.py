@@ -1,7 +1,9 @@
 """Запись в PostgreSQL по sql/DB.sql."""
 from datetime import date, datetime
+from pathlib import Path
 
-from .description_ai import FIELDS, enqueue, ensure_queue, is_blank
+from .description_ai import FIELDS, enqueue, ensure_queue, is_blank, schema_options
+from .renovation import normalize_renovation_state
 from .records import (
     DB_COMMIT_EVERY,
     DEAL_UNKNOWN,
@@ -16,13 +18,45 @@ from .records import (
     TYPE_UNKNOWN,
     area_unit_code,
     clip,
+    price_terms,
+    to_float,
 )
+
+
+def ensure_address_coordinates(conn):
+    with conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT count(*) FROM pg_attribute WHERE attrelid='address'::regclass "
+            "AND attnum > 0 AND NOT attisdropped AND attname IN ('latitude', 'longitude')"
+        )
+        if cur.fetchone()[0] != 2:
+            migration = Path(__file__).resolve().parents[1] / 'sql/add_address_coordinates.sql'
+            cur.execute(migration.read_text(encoding='utf-8'))
+
+
+def ensure_source_price_columns(conn):
+    with conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT count(*) FROM pg_attribute WHERE attrelid='price_history'::regclass "
+            "AND attnum > 0 AND NOT attisdropped "
+            "AND attname IN ('source_price_per_m2', 'source_price_per_m2_rent_period')"
+        )
+        if cur.fetchone()[0] != 2:
+            cur.execute("""
+                ALTER TABLE price_history
+                    ADD COLUMN IF NOT EXISTS source_price_per_m2 NUMERIC(15,2)
+                        CHECK (source_price_per_m2 >= 0),
+                    ADD COLUMN IF NOT EXISTS source_price_per_m2_rent_period TEXT
+                        CHECK (source_price_per_m2_rent_period IN ('month', 'year'))
+            """)
+
 
 class ListingReferences:
     """Справочники и общие записи, используемые парсером и обработчиком описаний."""
 
-    def __init__(self, cursor):
+    def __init__(self, cursor, options):
         self.cur = cursor
+        self.options = options
         self._cache = {}
 
     # ── справочники ──
@@ -62,45 +96,56 @@ class ListingReferences:
         values = (id_settlement, clip(rec.get("microdistrict_or_zone"), 150),
                   clip(rec.get("street") or None, 255), clip(rec.get("house_number"), 30))
         key = ("address", *values)
-        # save() восстанавливает этот же кеш при откате неудачной записи.
+        # При откате save() сбрасывает кеш идентификаторов.
         if key in self._cache:
-            return self._cache[key]
-        self.cur.execute(
-            "SELECT id_address FROM address WHERE id_settlement=%s "
-            "AND microdistrict_or_zone IS NOT DISTINCT FROM %s "
-            "AND street IS NOT DISTINCT FROM %s AND house_number IS NOT DISTINCT FROM %s "
-            "ORDER BY id_address LIMIT 1", values)
-        row = self.cur.fetchone()
-        if row:
-            result = row[0]
+            result = self._cache[key]
         else:
             self.cur.execute(
-                "INSERT INTO address (id_settlement, microdistrict_or_zone, street, house_number) "
-                "VALUES (%s,%s,%s,%s) RETURNING id_address", values)
-            result = self.cur.fetchone()[0]
+                "SELECT id_address FROM address WHERE id_settlement=%s "
+                "AND microdistrict_or_zone IS NOT DISTINCT FROM %s "
+                "AND street IS NOT DISTINCT FROM %s AND house_number IS NOT DISTINCT FROM %s "
+                "ORDER BY id_address LIMIT 1", values)
+            row = self.cur.fetchone()
+            if row:
+                result = row[0]
+            else:
+                self.cur.execute(
+                    "INSERT INTO address (id_settlement, microdistrict_or_zone, street, house_number) "
+                    "VALUES (%s,%s,%s,%s) RETURNING id_address", values)
+                result = self.cur.fetchone()[0]
+        latitude, longitude = to_float(rec.get('latitude')), to_float(rec.get('longitude'))
+        if (latitude is not None and longitude is not None
+                and -90 <= latitude <= 90 and -180 <= longitude <= 180):
+            self.cur.execute(
+                "UPDATE address SET latitude=%s, longitude=%s WHERE id_address=%s "
+                "AND (latitude, longitude) IS DISTINCT FROM (%s::numeric, %s::numeric)",
+                (latitude, longitude, result, latitude, longitude))
         self._cache[key] = result
         return result
 
     def _seller(self, seller_type, name=None, phone=None):
-        """Контактные данные хранятся отдельно от общих записей по типу продавца."""
+        phone = int(phone) if phone and "phone" in self.options else None
         if not (seller_type or name or phone):
             return None
         id_type = self._lookup("type_seller", "id_type_seller", seller_type or "Не указан")
-        phone = int(phone) if phone else None
         key = ("seller", id_type, name, phone)
         if key in self._cache:
             return self._cache[key]
+        columns = {"name": name, "id_type_seller": id_type}
+        if "phone" in self.options:
+            columns["phone"] = phone
+        predicates = " AND ".join(f"{column} IS NOT DISTINCT FROM %s" for column in columns)
         self.cur.execute(
-            "SELECT id_seller FROM seller_profile WHERE name IS NOT DISTINCT FROM %s "
-            "AND phone IS NOT DISTINCT FROM %s AND id_type_seller=%s ORDER BY id_seller LIMIT 1",
-            (name, phone, id_type))
+            f"SELECT id_seller FROM seller_profile WHERE {predicates} ORDER BY id_seller LIMIT 1",
+            tuple(columns.values()))
         row = self.cur.fetchone()
         if row:
             val = row[0]
         else:
+            placeholders = ", ".join(["%s"] * len(columns))
             self.cur.execute(
-                "INSERT INTO seller_profile (name, phone, id_type_seller) "
-                "VALUES (%s, %s, %s) RETURNING id_seller", (name, phone, id_type))
+                f"INSERT INTO seller_profile ({', '.join(columns)}) VALUES ({placeholders}) RETURNING id_seller",
+                tuple(columns.values()))
             val = self.cur.fetchone()[0]
         self._cache[key] = val
         return val
@@ -114,16 +159,20 @@ class DbWriter(ListingReferences):
 
         self.conn = psycopg2.connect(**config)
         try:
+            ensure_address_coordinates(self.conn)
+            ensure_source_price_columns(self.conn)
             ensure_queue(self.conn)
         except Exception:
             self.conn.close()
             raise
-        super().__init__(self.conn.cursor())
+        cursor = self.conn.cursor()
+        super().__init__(cursor, schema_options(cursor))
         self.pending = 0
         self.stats = {"inserted": 0, "updated": 0, "prices": 0,
                       "deactivated": 0, "skipped": 0, "errors": 0}
+        self.cur.execute("SELECT pg_advisory_xact_lock(184617557, hashtext(lower(%s)))", (source_name,))
         self.id_source = self._lookup("source_platform", "id_source", source_name)
-        self.id_view = self._lookup("object_view", "id_view", VIEW_COMMERCIAL)
+        self.commit()
 
     def find_supply(self, ext_id):
         self.cur.execute(
@@ -132,24 +181,30 @@ class DbWriter(ListingReferences):
             (self.id_source, str(ext_id)))
         return self.cur.fetchone()
 
-    def active_external_ids(self, operation_kind="sale"):
+    def active_external_ids(self, operation_kind="sale", *, object_view=VIEW_COMMERCIAL):
         self.cur.execute(
-            "SELECT external_obj_id FROM market_supply WHERE id_source=%s AND is_active "
-            "AND operation_kind=%s", (self.id_source, operation_kind))
+            "SELECT s.external_obj_id FROM market_supply s JOIN object_profile p USING (id_profile) "
+            "JOIN object_type t USING (id_type) JOIN object_view v USING (id_view) "
+            "WHERE s.id_source=%s AND s.is_active AND s.operation_kind=%s AND v.name=%s",
+            (self.id_source, operation_kind, object_view))
         return {r[0] for r in self.cur.fetchall()}
 
     # ── запись одной проверки ──
-    def save(self, rec):
-        previous_cache = self._cache.copy()
+    def save(self, rec, *, track_price=False):
+        if self.pending == 0:
+            # Serialize batches for this source, including first sight of an external ID.
+            self.cur.execute("SELECT pg_advisory_xact_lock(184617558, %s)", (self.id_source,))
         previous_stats = self.stats.copy()
+        price_version = None
         self.cur.execute("SAVEPOINT rec")
         try:
-            self._save(rec)
+            price_version = self._save(rec, track_price=track_price)
             self.cur.execute("RELEASE SAVEPOINT rec")
         except Exception as e:
+            price_version = None
             self.cur.execute("ROLLBACK TO SAVEPOINT rec")
             self.cur.execute("RELEASE SAVEPOINT rec")
-            self._cache = previous_cache
+            self._cache.clear()
             self.stats = previous_stats
             self.stats["errors"] += 1
             rec["notes"].append(f"ошибка записи в БД: {e}")
@@ -157,11 +212,19 @@ class DbWriter(ListingReferences):
         self.pending += 1
         if self.pending >= DB_COMMIT_EVERY:
             self.commit()
+        return price_version
 
-    def _save(self, rec):
+    def _save(self, rec, *, track_price=False):
         status = rec["check_status"]
         code = STATUS_DB_CODE.get(status)
         existing = self.find_supply(rec["external_id"])
+        if existing and rec.get("archive_snapshot"):
+            self.cur.execute("SELECT GREATEST(date_last, delisted_at) FROM market_supply WHERE id_supply=%s",
+                             (existing[0],))
+            latest = self.cur.fetchone()[0]
+            if latest and latest >= rec["checked_at"]:
+                self.stats["skipped"] += 1
+                return
 
         if status in (STATUS_UNAVAILABLE, STATUS_REMOVED):
             # успешная проверка: объявления на сайте нет
@@ -182,7 +245,7 @@ class DbWriter(ListingReferences):
             self.stats["skipped"] += 1
             return
         if status != STATUS_FOUND:
-            self.stats["skipped"] += 1          # не коммерческая / не продажа
+            self.stats["skipped"] += 1
             return
 
         if rec.get("area_m2") is None and not existing:
@@ -191,9 +254,12 @@ class DbWriter(ListingReferences):
             return
 
         checked = rec["checked_at"]
-        source_price = rec.get("price")
 
         ai_values = {field: rec.get(field) for field in FIELDS}
+        object_view = rec.get("object_view") or VIEW_COMMERCIAL
+        ai_values["object_view"] = object_view
+        ai_values["has_seller_phone_column"] = "phone" in self.options
+        ai_values["finish_state"] = normalize_renovation_state(ai_values["finish_state"])
         for field, placeholder in (("object_type", TYPE_UNKNOWN), ("deal_type", DEAL_UNKNOWN),
                                    ("region", "Не указан"), ("district_or_okrug", "Не указан"),
                                    ("settlement", "Не указан"), ("seller_type", "Не указан")):
@@ -207,16 +273,21 @@ class DbWriter(ListingReferences):
             id_supply, id_profile = existing
             self.cur.execute("SELECT id_profile FROM object_profile WHERE id_profile=%s "
                              "FOR NO KEY UPDATE", (id_profile,))
-            self.cur.execute("SELECT applied_values FROM description_ai_job WHERE id_supply=%s",
-                             (id_supply,))
-            job = self.cur.fetchone()
-            if job:
-                for field, value in job[0].items():
+            self.cur.execute(
+                "SELECT (SELECT applied_values FROM description_ai_job WHERE id_supply=%s), "
+                "(SELECT renovation_state FROM spec_market_deal WHERE id_supply=%s "
+                "ORDER BY id_market_deal LIMIT 1)", (id_supply, id_supply))
+            applied, saved_state = self.cur.fetchone()
+            if ai_values["finish_state"] is None:
+                ai_values["finish_state"] = normalize_renovation_state(saved_state)
+            if applied:
+                for field, value in applied.items():
                     if field in ai_values and is_blank(ai_values[field]):
-                        ai_values[field] = value
+                        ai_values[field] = normalize_renovation_state(value) if field == "finish_state" else value
         rec = {**rec, **ai_values}
+        id_view = self._lookup("object_view", "id_view", object_view)
         id_type = self._lookup("object_type", "id_type", rec.get("object_type") or TYPE_UNKNOWN,
-                               {"id_view": self.id_view})
+                               {"id_view": id_view})
         id_address = self._address(rec)
         id_seller = self._seller(rec.get("seller_type"), rec.get("seller_name"), rec.get("seller_phone"))
         operation = rec.get("operation_kind") or "sale"
@@ -271,32 +342,48 @@ class DbWriter(ListingReferences):
 
         # история цен (DB.sql): первая цена и каждое изменение цены, основы
         # (total / per_sqm) или периода аренды. Неизвестный период остаётся NULL.
-        if source_price is not None:
-            price = round(float(source_price), 2)
-            basis = rec.get("price_basis") or "total"
-            period = rec.get("rent_period") if operation == "rent" else None
+        terms = price_terms(rec)
+        price_version = None
+        if terms is not None:
+            price, basis, period, rate, rate_period = terms
             # Сравнение с последней ценой и вставка выполняются одним запросом;
-            # IS NOT DISTINCT FROM учитывает переходы NULL ↔ период аренды.
+            # IS NOT DISTINCT FROM учитывает неизвестные значения.
             self.cur.execute(
                 "INSERT INTO price_history (id_supply, date_recording, price_basis, "
-                "rent_period, price_amount) SELECT %s,%s,%s,%s,%s WHERE NOT EXISTS ("
-                "SELECT 1 FROM (SELECT price_amount, price_basis, rent_period FROM price_history "
+                "rent_period, price_amount, source_price_per_m2, source_price_per_m2_rent_period) "
+                "SELECT %s,%s,%s,%s,%s,%s,%s WHERE NOT EXISTS ("
+                "SELECT 1 FROM (SELECT price_amount, price_basis, rent_period, source_price_per_m2, "
+                "source_price_per_m2_rent_period FROM price_history "
                 "WHERE id_supply=%s ORDER BY date_recording DESC, id_history DESC LIMIT 1) AS last "
-                "WHERE (last.price_amount, last.price_basis, last.rent_period) "
-                "IS NOT DISTINCT FROM (%s::numeric,%s::text,%s::text))",
-                (id_supply, checked, basis, period, price, id_supply, price, basis, period))
+                "WHERE (last.price_amount, last.price_basis, last.rent_period, last.source_price_per_m2, "
+                "last.source_price_per_m2_rent_period) "
+                "IS NOT DISTINCT FROM (%s::numeric,%s::text,%s::text,%s::numeric,%s::text)) "
+                "RETURNING date_recording, id_history",
+                (id_supply, checked, basis, period, price, rate, rate_period,
+                 id_supply, price, basis, period, rate, rate_period))
             if self.cur.rowcount:
                 self.stats["prices"] += 1
+                if track_price:
+                    price_version = self.cur.fetchone()
+            elif track_price:
+                self.cur.execute(
+                    "SELECT date_recording, id_history FROM price_history "
+                    "WHERE id_supply=%s ORDER BY date_recording DESC, id_history DESC LIMIT 1",
+                    (id_supply,))
+                price_version = self.cur.fetchone()
 
         self._upsert_building(id_profile, rec)
         self._upsert_deal(id_supply, rec)
+        return price_version
 
     def _upsert_building(self, id_profile, rec):
-        # В схеме допускаются дубликаты: обновляем первую строку, как и прежде.
         id_material = self._lookup("wall_material", "id_material", rec.get("wall_material"))
+        has_security = rec.get("has_security")
+        if has_security is None and self.options["is_has_security"]:
+            has_security = False
         values = (
             id_material, rec.get("building_year"), rec.get("power_kw"),
-            rec.get("engineering"), rec.get("has_security"),
+            rec.get("engineering"), has_security,
             rec.get("floor_load_t_m2"), rec.get("logistics"), rec.get("floors_total"),
         )
         self.cur.execute(
@@ -315,7 +402,7 @@ class DbWriter(ListingReferences):
         id_renov = self._lookup("renovation_types", "id_renovation", rec.get("finish_type"))
         values = (
             id_deal, id_renov, rec.get("has_nds"), rec.get("is_gab"),
-            rec.get("monthly_income"), clip(rec.get("finish_state"), 150),
+            rec.get("monthly_income"), rec.get("finish_state"),
             rec.get("encumbrances"),
         )
         self.cur.execute(

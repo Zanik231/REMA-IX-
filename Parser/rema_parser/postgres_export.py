@@ -32,13 +32,18 @@ LISTING_LABELS_RU = {
     'settlement.name': 'Населённый пункт',
     'address.street': 'Улица',
     'address.house_number': 'Номер дома',
+    'address.latitude': 'Широта',
+    'address.longitude': 'Долгота',
     'price_history.date_recording': 'Дата записи цены',
     'price_history.price_amount': 'Цена',
     'price_history.price_basis': 'Основа цены',
     'price_history.rent_period': 'Период оплаты аренды',
+    'price_history.source_price_per_m2': 'Цена за м² с сайта, ₽',
+    'price_history.source_price_per_m2_rent_period': 'Период цены за м² с сайта',
     'wall_material.name': 'Материал стен',
     'spec_building.total_floors': 'Этажность здания',
     'spec_market_deal.renovation_state': 'Состояние отделки',
+    'object_view.name': 'Вид недвижимости',
 }
 
 
@@ -98,9 +103,15 @@ def _read_table(cursor, query):
 def _read_objects(cursor, schema, columns):
     from psycopg2 import sql
 
+    source_rate_types = {'source_price_per_m2': sql.SQL('numeric'),
+                         'source_price_per_m2_rent_period': sql.SQL('text')}
     fields = sql.SQL(', ').join(
-        sql.SQL('{}.{} AS {}').format(sql.Identifier(table), sql.Identifier(column),
-                                     sql.Identifier(table + '.' + column))
+        (sql.SQL('(to_jsonb({})->>{})::{} AS {}').format(
+            sql.Identifier(table), sql.Literal(column), source_rate_types[column],
+            sql.Identifier(table + '.' + column))
+         if table == 'price_history' and column in source_rate_types else
+         sql.SQL('{}.{} AS {}').format(sql.Identifier(table), sql.Identifier(column),
+                                      sql.Identifier(table + '.' + column)))
         for table, column in columns)
     joins = []
     selected_tables = {table for table, _ in columns}
@@ -135,7 +146,8 @@ def read_listings(config, schema='public'):
                     row[field] = None
             if row['object_type.name'] == 'Не указано':
                 row['object_type.name'] = None
-            for field in ('object_profile.total_area', 'price_history.price_amount'):
+            for field in ('object_profile.total_area', 'price_history.price_amount',
+                          'price_history.source_price_per_m2', 'address.latitude', 'address.longitude'):
                 if row[field] is not None:
                     number = Decimal(row[field])
                     if number.is_finite():

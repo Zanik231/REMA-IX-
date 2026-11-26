@@ -67,6 +67,8 @@ DETAIL_COLUMNS = {
     "url": "Ссылка",
     "address_raw": "Адрес",
     **FIELDS_RU,
+    "source_price_per_m2": "Цена за м² с сайта, ₽",
+    "source_price_per_m2_rent_period": "Период цены за м² с сайта",
     "description": "Описание",
 }
 STATUS_COLUMN = "Результат Qwen"
@@ -74,7 +76,7 @@ CHANGES_COLUMN = "Заполнено полей"
 EVIDENCE_COLUMN = "Цитаты из описания"
 
 
-def _candidates():
+def _candidates(eligible=None):
     listings = {}
     for operation in ("sale", "rent"):
         print(f"[ru09] раздел: {operation}")
@@ -98,7 +100,8 @@ def _candidates():
                 for record in ru09.collect(args, db=None):
                     if (record["check_status"] == STATUS_FOUND
                             and (record.get("description") or "").strip()
-                            and missing_fields(record)):
+                            and missing_fields(record)
+                            and (eligible is None or eligible(record))):
                         records.append(record)
             except SourceError as error:
                 print(f"[ru09] {error}")

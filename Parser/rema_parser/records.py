@@ -14,7 +14,7 @@ STATUS_UNAVAILABLE = "страница недоступна"
 STATUS_FAILED = "сбор не удался"
 STATUS_MAYBE_REMOVED = "возможно снято"
 STATUS_REMOVED = "снято (подтверждено)"
-STATUS_SKIPPED = "пропущено"           # не коммерческая / не продажа
+STATUS_SKIPPED = "пропущено"
 
 # market_supply.verification_status (VARCHAR(50), по умолчанию 'not_verified')
 STATUS_DB_CODE = {
@@ -27,6 +27,8 @@ STATUS_DB_CODE = {
 
 # Справочные значения, которые парсер добавляет в БД при необходимости
 VIEW_COMMERCIAL = "Коммерческая"
+VIEW_LAND = "Земля"
+PROPERTY_VIEWS = {"commercial": VIEW_COMMERCIAL, "land": VIEW_LAND}
 DEAL_UNKNOWN = "Не указано"
 
 TYPE_UNKNOWN = "Не указано"
@@ -135,6 +137,22 @@ def now_dt():
     return datetime.now().astimezone()
 
 
+def price_terms(record):
+    price = record.get("price")
+    if price is None:
+        return None
+    rate = record.get("source_price_per_m2")
+    is_rent = record.get("operation_kind") == "rent"
+    return (
+        round(float(price), 2),
+        record.get("price_basis") or "total",
+        record.get("rent_period") if is_rent else None,
+        round(float(rate), 2) if rate is not None else None,
+        (record.get("source_price_per_m2_rent_period") or record.get("rent_period"))
+        if rate is not None and is_rent else None,
+    )
+
+
 def parse_price(text):
     """Только значение отдельного ценового блока и его собственные единицы."""
     value, units = _number_and_unit(text)
@@ -150,18 +168,42 @@ def parse_price(text):
     else:
         return {}
     basis = "total"
-    for token in ("закв.м", "/кв.м", "зам^2", "/м^2", "зам²", "/м²", "зам2", "/м2"):
+    for token in ("закв.м.", "/кв.м.", "закв.м", "/кв.м",
+                  "зам^2", "/м^2", "зам²", "/м²", "зам2", "/м2"):
         if units.startswith(token):
             basis = "per_sqm"
             units = units[len(token):]
             break
+    if basis == "total":
+        for token in ("засотку", "/сотку", "/сотка", "засот.", "/сот.", "засот", "/сот"):
+            if units.startswith(token):
+                basis = "per_sqm"
+                units = units[len(token):]
+                multiplier /= 100
+                break
     periods = {"": None, "/мес.": "month", "/мес": "month",
                "вмесяц": "month", "замесяц": "month", "/месяц": "month",
-               "вгод": "year", "загод": "year", "/год": "year"}
+               "вмес.": "month", "вмес": "month", "замес.": "month", "замес": "month",
+               "вгод": "year", "загод": "year", "/год": "year", "/г.": "year"}
+    if basis == "total" and units in ("завсё", "завсе"):
+        units = ""
     if units not in periods:
         return {}
     return {"price": round(value * multiplier, 2), "price_basis": basis,
             "rent_period": periods[units]}
+
+
+def parse_price_block(text):
+    main, _, remainder = text.partition("(")
+    price = parse_price(main)
+    rate = parse_price(remainder.partition(")")[0])
+    if rate.get("price_basis") == "per_sqm":
+        if not price:
+            return rate
+        if price["price_basis"] == "total":
+            price.update(source_price_per_m2=rate["price"],
+                         source_price_per_m2_rent_period=rate["rent_period"])
+    return price
 
 
 def _is_house_token(token):
@@ -299,6 +341,11 @@ def operations(operation):
     return ("sale", "rent") if operation == "both" else (operation,)
 
 
+def property_kinds(args):
+    kind = getattr(args, "property_type", "commercial")
+    return PROPERTY_VIEWS if kind == "both" else (kind,)
+
+
 def new_listing(source, ext_id, url, operation, *, checked_at=None):
     return {
         "source": source, "external_id": str(ext_id), "url": url,
@@ -310,9 +357,24 @@ def new_listing(source, ext_id, url, operation, *, checked_at=None):
 def normalize_listing(record):
     raw_type = sanitize_text(record.get("object_type_raw"))
     record["object_type"] = OBJECT_TYPES.get(raw_type.lower(), raw_type or None)
-    record["area_m2"] = area_to_m2(to_float(record.get("area_raw")), record.get("area_unit_raw"))
+    area = area_to_m2(to_float(record.get("area_raw")), record.get("area_unit_raw"))
+    record["area_m2"] = area
+    record["price_per_m2"] = None
+    record.setdefault("source_price_per_m2", None)
+    record.setdefault("source_price_per_m2_rent_period", None)
+    total = record.get("price")
+    if record.get("price_basis") == "per_sqm" and total is not None:
+        record["source_price_per_m2"] = total
+        record["source_price_per_m2_rent_period"] = record.get("rent_period")
+    if area and isfinite(area) and record.get("price_basis") == "total" and total is not None and total >= 0:
+        rate = total / area
+        if isfinite(rate):
+            record["price_per_m2"] = round(rate, 2)
     if record.get("operation_kind") != "rent":
         record["rent_period"] = None
+        record["source_price_per_m2_rent_period"] = None
+    elif record["source_price_per_m2"] is not None and record["source_price_per_m2_rent_period"] is None:
+        record["source_price_per_m2_rent_period"] = record.get("rent_period")
     return record
 
 

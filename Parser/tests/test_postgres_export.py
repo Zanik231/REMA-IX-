@@ -78,10 +78,14 @@ class DatabaseExportTests(unittest.TestCase):
             rec.update(check_status=parsing.STATUS_FOUND, area_raw=100, area_unit_raw='м2',
                        object_type_raw='Офис', price=1000, price_basis='total', rent_period=None,
                        street='Мира', house_number='19/1', description='Исходное описание',
+                       latitude=56.5, longitude=84.9,
                        engineering='телефон, интернет', object_form='building', has_security=True)
             rec = parsing.finalize(rec)
             writer.save(rec)
-            writer.save(dict(rec, price=2000, notes=[]))
+            writer.save(dict(rec, price=2000, source_price_per_m2=19.5,
+                             source_price_per_m2_rent_period='month', notes=[]))
+            # Выгрузка также читает старые схемы, где возможны дубликаты спецификаций.
+            writer.cur.execute('ALTER TABLE spec_building DROP CONSTRAINT spec_building_profile_unique')
             writer.cur.execute('INSERT INTO spec_building (id_profile, total_floors) '
                                'SELECT id_profile, 99 FROM object_profile')
             writer.commit()
@@ -92,7 +96,10 @@ class DatabaseExportTests(unittest.TestCase):
             self.assertEqual(len(snapshot['tables']['price_history']['rows']), 2)
             row = snapshot['objects']['rows'][0]
             self.assertEqual(row['price_history.price_amount'], '2000.00')
+            self.assertEqual(row['price_history.source_price_per_m2'], '19.50')
             self.assertEqual(row['address.house_number'], '19/1')
+            self.assertEqual(row['address.latitude'], '56.500000')
+            self.assertEqual(row['address.longitude'], '84.900000')
             self.assertEqual(row['market_supply.description_text'], 'Исходное описание')
             self.assertEqual(row['spec_building.engineering_infrastructure'], 'телефон, интернет')
             self.assertEqual(row['object_profile.object_form'], 'building')
@@ -103,10 +110,14 @@ class DatabaseExportTests(unittest.TestCase):
             self.assertEqual(len(listings), 1)
             self.assertEqual(list(listings[0]), EXPORT_FIELDS)
             self.assertEqual(listings[0]['price_history.price_amount'], 2000)
+            self.assertEqual(listings[0]['price_history.source_price_per_m2'], 19.5)
             self.assertEqual(listings[0]['address.house_number'], '19/1')
+            self.assertEqual(listings[0]['address.latitude'], 56.5)
+            self.assertEqual(listings[0]['address.longitude'], 84.9)
             self.assertIsNone(listings[0]['settlement.name'])
             with conn.cursor() as cur:
-                cur.execute('SELECT count(*) FROM information_schema.columns WHERE table_schema=%s', (schema,))
+                cur.execute('SELECT count(*) FROM information_schema.columns WHERE table_schema=%s '
+                            'AND table_name = ANY(%s)', (schema, list(TABLES)))
                 self.assertEqual(sum(len(t['columns']) for t in snapshot['tables'].values()), cur.fetchone()[0])
                 cur.execute('SELECT count(*) FROM price_history')
                 self.assertEqual(cur.fetchone()[0], 2)

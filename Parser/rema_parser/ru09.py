@@ -4,18 +4,21 @@ import threading
 import time
 from collections import namedtuple
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 from urllib.parse import parse_qs, urlsplit
 
 from bs4 import BeautifulSoup
+from .settings import PROJECT_ROOT
 from .performance import measured, measurements
 from .records import (
     RU09_SOURCE as SOURCE_NAME, TOMSK_TIMEZONE, HTTP_TIMEOUT, USER_AGENT,
     STATUS_FOUND, STATUS_UNAVAILABLE, STATUS_FAILED, STATUS_SKIPPED,
     STATUS_MAYBE_REMOVED, STATUS_REMOVED, SourceError,
     TOMSK_CITY_DISTRICTS, _number_and_unit, area_to_m2, area_unit_code,
-    sanitize_text, to_float, to_int, now_dt, parse_price, split_address,
+    sanitize_text, to_float, to_int, now_dt, parse_price, parse_price_block, split_address,
     settlement_from_address, operations, new_listing, normalize_listing,
+    PROPERTY_VIEWS, VIEW_COMMERCIAL, VIEW_LAND, property_kinds,
 )
 
 try:
@@ -28,12 +31,15 @@ def _has_class(name):
     return f"contains(concat(' ',normalize-space(@class),' '),' {name} ')"
 
 
+_PRICE_NODE = f"div[{_has_class('realty_detail_price')}]"
 _DETAIL_NODES = etree.XPath(
     f"//tr[{_has_class('realty_detail_attr')}] | //td[{_has_class('navigation')}] | "
-    f"//td[{_has_class('tableh1')}] | //div[{_has_class('realty_detail_price')}] | "
+    f"//td[{_has_class('tableh1')}] | //{_PRICE_NODE} | "
+    f"//{_PRICE_NODE}/ancestor::td[1][parent::tr]/parent::tr | "
     f"//tr[td[{_has_class('realty_detail_date')}]] | "
     f"//table[{_has_class('realty_detail_additional_block')}]["
-    ".//strong[normalize-space(.)='Описание'] or (not(.//strong) and count(.//tr)=1)]"
+    ".//strong[normalize-space(.)='Описание' or normalize-space(.)='Условия'] "
+    "or (not(.//strong) and count(.//tr)=1)]"
 ) if etree is not None else None
 _LISTING_LINKS = etree.XPath(f"//table[{_has_class('realty')}]//a[@href]") if etree is not None else None
 _LISTING_STATS = etree.XPath(f"//*[{_has_class('realty_stat')}]") if etree is not None else None
@@ -46,6 +52,11 @@ RU09_LIST_URLS = {
     "rent": f"{RU09_HOST}/realty/?otype=3&type=2&perpage=50",
 }
 RU09_LIST_URL = RU09_LIST_URLS["sale"]  # совместимость для внешних скриптов
+RU09_LAND_URLS = {
+    "sale": f"{RU09_HOST}/realty/?otype=5&type=1&perpage=50",
+    "rent": f"{RU09_HOST}/realty/?otype=5&type=2&perpage=50",
+}
+RU09_VIEWS = {"3": VIEW_COMMERCIAL, "5": VIEW_LAND}
 RU09_DETAIL_URL = RU09_HOST + "/realty?subaction=detail&id={id}"
 
 PAGES_RU09 = 20            # в разделе ~410 объявлений → ~9 страниц по 50
@@ -227,6 +238,8 @@ def _listing_values(links, labels):
     total = None
     for text in labels:
         label = sanitize_text(text).strip("()")
+        if label == "0" and not cards:
+            total = 0
         prefix, separator, count = label.partition(" ")
         if prefix == "Найдено" and separator:
             total = to_int(count)
@@ -235,7 +248,7 @@ def _listing_values(links, labels):
     return cards, total
 
 
-def _table_fields(soup):
+def _table_fields(soup, reference_date=None):
     fields, single = {}, []
     for row in soup.find_all("tr", class_="realty_detail_attr"):
         cells = row.find_all(["td", "th"], recursive=False)
@@ -258,7 +271,7 @@ def _table_fields(soup):
                 if key != "статус":
                     # ru09 указывает абсолютную дату в tooltip даже при «сегодня».
                     for attribute in ("tooltip", "title"):
-                        exact = parse_ru_date(cell.get(attribute))
+                        exact = parse_ru_date(cell.get(attribute), reference_date)
                         if exact is not None:
                             value = exact.isoformat()
                             break
@@ -306,9 +319,9 @@ def _additional_fields(soup):
 
 
 @measured("detail_parse")
-def parse_detail_html(html):
+def parse_detail_html(html, *, object_view=None, reference_date=None):
     soup = make_soup(html, subset="detail")
-    fields, single = _table_fields(soup)
+    fields, single = _table_fields(soup, reference_date)
     result = {"page_state": "invalid"}
     # Только навигация объявления, не меню/реклама/описание.
     nav = soup.find("td", class_="navigation")
@@ -317,9 +330,11 @@ def parse_detail_html(html):
             query = _query(link["href"])
             if query.get("type") in (["1"], ["2"]):
                 result["operation_kind"] = "sale" if query["type"] == ["1"] else "rent"
-            if query.get("otype") and query["otype"] != ["3"]:
-                result["page_state"] = "not_target"
-                return result
+            if query.get("otype"):
+                object_view = RU09_VIEWS.get(query["otype"][0])
+                if object_view is None:
+                    result["page_state"] = "not_target"
+                    return result
     status = fields.get("статус", "").lower()
     if status in ("снято", "снято с публикации", "снято с продажи", "истекло", "срок публикации истек", "удалено"):
         result["page_state"] = "removed"
@@ -327,11 +342,21 @@ def parse_detail_html(html):
     # Неизвестный статус/страница-заглушка не подтверждают наличие или снятие.
     if status and status != "опубликовано":
         return result
-    if not fields.get("тип объекта"):
+    object_type = fields.get("тип объекта")
+    land_type = fields.get("тип участка")
+    if ((land_type or fields.get("площадь участка")) and not object_type
+            or sanitize_text(object_type).lower() in ("земля", "земельный участок", "участок")):
+        object_view = VIEW_LAND
+    if not object_type and object_view != VIEW_LAND:
+        return result
+    area_text = fields.get("площадь участка") if object_view == VIEW_LAND else None
+    area, unit = _number_and_unit(area_text or fields.get("общая площадь"))
+    if object_view == VIEW_LAND and area_to_m2(area, unit) is None:
         return result
     result["page_state"] = "ok"
-    result["object_type_raw"] = fields["тип объекта"]
-    if sanitize_text(fields['тип объекта']).lower() == 'здание':
+    result["object_view"] = object_view or VIEW_COMMERCIAL
+    result["object_type_raw"] = (land_type or object_type) if object_view == VIEW_LAND else object_type
+    if sanitize_text(object_type).lower() == 'здание':
         result['object_form'] = 'building'
     result.update(_additional_fields(soup))
     title_cell = soup.find("td", class_="tableh1")
@@ -339,15 +364,14 @@ def parse_detail_html(html):
     if title:
         result["title"] = sanitize_text(title.get_text(" ", strip=True))
     for source, target in (("отделка", "finish_state"), ("материал", "wall_material_raw"),
+                           ("кадастровый номер", "cadastral_number"),
                            ("область", "region"), ("муниципальный район", "district_or_okrug"),
                            ("населённый пункт", "settlement"), ("улица", "street"),
                            ("номер дома", "house_number")):
         if fields.get(source):
             result[target] = fields[source]
-    if fields.get("общая площадь"):
-        area, unit = _number_and_unit(fields["общая площадь"])
-        if area_unit_code(unit):
-            result.update(area_raw=area, area_unit_raw=unit)
+    if area_unit_code(unit):
+        result.update(area_raw=area, area_unit_raw=unit)
     if fields.get("этаж/этажность"):
         floor, separator, floors = fields["этаж/этажность"].partition("/")
         if separator:
@@ -358,7 +382,7 @@ def parse_detail_html(html):
         result["floors_total"] = to_int(fields["этажность"])
     for source, target in (("опубликовано", "date_published"), ("истекает", "date_expires")):
         if fields.get(source):
-            result[target] = parse_ru_date(fields[source])
+            result[target] = parse_ru_date(fields[source], reference_date)
     for cell in single:
         link = cell.find("a", class_="table_map_link")
         if link:
@@ -382,9 +406,34 @@ def parse_detail_html(html):
                     result.setdefault("street", street)
                 if house:
                     result.setdefault("house_number", house)
-    price = soup.find("div", class_="realty_detail_price")
-    if price:
-        result.update(parse_price(price.get_text("", strip=True)))
+    terms = {}
+    for price in soup.find_all("div", class_="realty_detail_price"):
+        text = price.get_text("", strip=True)
+        candidate = parse_price_block(text)
+        if candidate.get("price_basis") == "total" and "source_price_per_m2" not in candidate:
+            trailing = "".join(
+                sibling.get_text() if hasattr(sibling, "get_text") else str(sibling)
+                for sibling in price.next_siblings
+            ).lstrip()
+            if trailing.startswith("("):
+                candidate = parse_price_block(f"{text} {trailing}")
+            cell = price.find_parent("td")
+            adjacent = cell.find_next_sibling("td") if cell and cell.parent.name == "tr" else None
+            if adjacent and "source_price_per_m2" not in candidate:
+                rate_text = adjacent.get_text().lstrip()
+                if rate_text.startswith("("):
+                    candidate = parse_price_block(f"{text} {rate_text}")
+        if not terms:
+            terms = candidate
+        if (candidate.get("price_basis") == terms.get("price_basis") == "total"
+                and candidate["price"] == terms["price"]
+                and "source_price_per_m2" in candidate):
+            if terms.get("rent_period") is None:
+                terms["rent_period"] = candidate["rent_period"]
+            terms.update(source_price_per_m2=candidate["source_price_per_m2"],
+                         source_price_per_m2_rent_period=candidate["source_price_per_m2_rent_period"])
+            break
+    result.update(terms)
     return result
 
 
@@ -413,9 +462,11 @@ def finalize(rec):
     return rec
 
 
-def process_one(ext_id, card_text, fetch_details=True, operation_kind=None):
+def process_one(ext_id, card_text, fetch_details=True, operation_kind=None, *, object_view=None):
     """Текст выдачи игнорируется: данные берутся только из полей страницы."""
     rec = new_record(ext_id, operation_kind)
+    if object_view:
+        rec["object_view"] = object_view
     if not fetch_details:
         rec["check_status"] = STATUS_FAILED
         rec["notes"].append("для чтения отдельных полей требуется детальная страница")
@@ -427,8 +478,13 @@ def process_one(ext_id, card_text, fetch_details=True, operation_kind=None):
         rec["check_status"] = STATUS_UNAVAILABLE if response.kind == "gone" else STATUS_FAILED
         rec["notes"].append(response.error)
         return rec
+    return _read_card(rec, response.text, object_view=object_view)
+
+
+def _read_card(rec, html, *, object_view=None):
     try:
-        detail = parse_detail_html(response.text)
+        detail = parse_detail_html(html, object_view=object_view,
+                                   reference_date=rec["checked_at"].astimezone(TOMSK_TIMEZONE).date())
     except Exception as error:
         rec["check_status"] = STATUS_FAILED
         rec["notes"].append(f"ошибка разбора детальной страницы: {error}")
@@ -446,13 +502,17 @@ def process_one(ext_id, card_text, fetch_details=True, operation_kind=None):
     return finalize(rec)
 
 
-def crawl_listing(max_pages, limit=None, operation_kind="sale", *, start_page=1):
+def crawl_listing(max_pages, limit=None, operation_kind="sale", *, start_page=1, object_view=VIEW_COMMERCIAL,
+                  errors=None):
     cards, total = {}, None
     complete = False
+    urls = RU09_LAND_URLS if object_view == VIEW_LAND else RU09_LIST_URLS
     for page in range(start_page, start_page + max_pages):
-        url = RU09_LIST_URLS[operation_kind] + (f"&page={page}" if page > 1 else "")
+        url = urls[operation_kind] + (f"&page={page}" if page > 1 else "")
         response = http_get(url)
         if response.kind != "ok":
+            if errors is not None:
+                errors.append(f"{object_view}/{operation_kind}, стр.{page}: {response.error}")
             print(f"[ru09] стр.{page}: {response.error} — обход выдачи прерван.")
             return cards, False
         page_cards, page_total = parse_listing_page(response.text)
@@ -468,6 +528,8 @@ def crawl_listing(max_pages, limit=None, operation_kind="sale", *, start_page=1)
             break
         # Повтор/пустая выдача без подтверждённого счётчика — сбой, не конец.
         if new == 0:
+            if errors is not None:
+                errors.append(f"{object_view}/{operation_kind}, стр.{page}: нет новых ID или признака конца.")
             break
         time.sleep(SLEEP_BETWEEN_PAGES)
     if limit:
@@ -475,49 +537,86 @@ def crawl_listing(max_pages, limit=None, operation_kind="sale", *, start_page=1)
     return cards, complete
 
 
+def _archive_records(args):
+    newest = {}
+    for directory in args.ru09_html_dir:
+        folder = PROJECT_ROOT / Path(directory)
+        files = [p for p in folder.glob("*.html") if p.stem.isascii() and p.stem.isdecimal()]
+        if not files:
+            raise SourceError(f"В папке {folder} нет карточек вида ID.html.")
+        for path in files:
+            snapshot = (path.stat().st_mtime, path)
+            if path.stem not in newest or snapshot > newest[path.stem]:
+                newest[path.stem] = snapshot
+    views = {PROPERTY_VIEWS[kind] for kind in property_kinds(args)}
+    counts = {}
+    for ext_id, (mtime, path) in sorted(newest.items()):
+        rec = new_record(ext_id)
+        rec.update(archive_snapshot=True, checked_at=datetime.fromtimestamp(mtime, TOMSK_TIMEZONE))
+        row = _read_card(rec, path.read_text(encoding="utf-8-sig"))
+        if row["check_status"] != STATUS_FOUND:
+            if row["check_status"] == STATUS_FAILED:
+                raise SourceError(f"Не удалось распознать сохранённую карточку {path.name}.")
+            continue
+        section = row["object_view"], row["operation_kind"]
+        if section[0] not in views or section[1] not in operations(args.operation):
+            continue
+        if args.limit and counts.get(section, 0) >= args.limit:
+            continue
+        counts[section] = counts.get(section, 0) + 1
+        yield row
+
+
 def collect(args, db):
+    if getattr(args, "ru09_html_dir", None):
+        try:
+            yield from _archive_records(args)
+        except (OSError, UnicodeError) as error:
+            raise SourceError(f"Ошибка чтения архива RU09: {error}") from error
+        return
     jobs_by_id = {}
-    complete_operations = []
-    seen_by_operation = {}
-    empty_failed = False
+    complete_sections = {}
+    views = tuple(PROPERTY_VIEWS[kind] for kind in property_kinds(args))
+    section_errors = []
     if args.ids:
         expected = None if args.operation == "both" else args.operation
-        jobs_by_id = {i.strip(): (i.strip(), "", expected)
+        jobs_by_id = {i.strip(): (i.strip(), "", expected, None)
                       for i in args.ids.split(",") if i.strip()}
     else:
-        for operation in operations(args.operation):
-            print(f"[ru09] раздел: {operation}")
-            cards, complete = crawl_listing(args.pages, args.limit, operation)
-            seen_by_operation[operation] = set(cards)
+        sections = [(operation, view) for view in views for operation in operations(args.operation)]
+        for operation, view in sections:
+            print(f"[ru09] раздел: {view} / {operation}")
+            cards, complete = crawl_listing(args.pages, args.limit, operation, object_view=view, errors=section_errors)
             if complete:
-                complete_operations.append(operation)
-            if not cards and not complete:
-                empty_failed = True
+                complete_sections[operation, view] = set(cards)
             for ext_id, card in cards.items():
-                jobs_by_id.setdefault(ext_id, (ext_id, card, operation))
-    if not jobs_by_id and not complete_operations:
+                jobs_by_id.setdefault(ext_id, (ext_id, card, operation, view))
+    if not jobs_by_id and not complete_sections:
         raise SourceError("Объявлений не найдено или выдача недоступна.")
 
     # 2. Пропавшие из выдачи → «возможно снято», проверяем отдельно
     if db and not args.no_removal_check and not args.limit and not args.ids:
-        for operation in complete_operations:
-            missing = db.active_external_ids(operation) - seen_by_operation[operation]
+        for (operation, view), seen in complete_sections.items():
+            missing = db.active_external_ids(operation, object_view=view) - seen - jobs_by_id.keys()
             if missing:
-                print(f"[ru09/{operation}] пропали из выдачи: {len(missing)} → проверяю страницы")
+                print(f"[ru09/{view}/{operation}] пропали из выдачи: {len(missing)} → проверяю страницы")
             for ext_id in missing:
-                jobs_by_id.setdefault(ext_id, (ext_id, None, operation))
+                jobs_by_id.setdefault(ext_id, (ext_id, None, operation, view))
 
     jobs = list(jobs_by_id.values())
     fetch_details = not args.no_details
 
     def run(job):
-        ext_id, card_text, operation = job
+        ext_id, card_text, operation, view = job
         try:
-            rec = process_one(ext_id, card_text or "", fetch_details or card_text is None, operation)
+            rec = process_one(ext_id, card_text or "", fetch_details or card_text is None, operation,
+                              object_view=view)
         except Exception as e:
             rec = new_record(ext_id, operation)
             rec["check_status"] = STATUS_FAILED
             rec["notes"].append(f"ошибка: {e}")
+        if rec["check_status"] == STATUS_FOUND and rec["object_view"] not in views:
+            rec["check_status"] = STATUS_SKIPPED
         if card_text is None:            # проверка пропавшего
             if rec["check_status"] == STATUS_UNAVAILABLE:
                 rec["check_status"] = STATUS_REMOVED
@@ -531,5 +630,5 @@ def collect(args, db):
             yield record
             if number % 25 == 0 or number == len(jobs):
                 print(f"[ru09] обработано {number}/{len(jobs)}")
-    if empty_failed:
-        raise SourceError("Один из разделов выдачи не удалось загрузить.")
+    if section_errors:
+        raise SourceError(" | ".join(section_errors))

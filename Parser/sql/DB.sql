@@ -120,8 +120,17 @@ CREATE TABLE address (
     id_settlement INT NOT NULL REFERENCES settlement(id_settlement),
     microdistrict_or_zone VARCHAR(150) DEFAULT NULL, -- Название ЖК, СНТ, микрорайона или Промзоны
     street VARCHAR(255),
-    house_number VARCHAR(30) DEFAULT NULL
+    house_number VARCHAR(30) DEFAULT NULL,
+    latitude NUMERIC(9,6) DEFAULT NULL CHECK (latitude BETWEEN -90 AND 90),
+    longitude NUMERIC(9,6) DEFAULT NULL CHECK (longitude BETWEEN -180 AND 180),
+    CONSTRAINT address_coordinates_pair CHECK ((latitude IS NULL) = (longitude IS NULL))
 );
+
+ALTER TABLE address
+    ADD COLUMN geocode_query TEXT,
+    ADD COLUMN geocode_status TEXT CHECK (geocode_status IN ('confirmed', 'review', 'not_found')),
+    ADD COLUMN geocode_result JSONB,
+    ADD COLUMN geocoded_at TIMESTAMPTZ;
 
 -- 12. Главные паспорта физических объектов
 CREATE TABLE object_profile (
@@ -141,7 +150,6 @@ CREATE TABLE object_profile (
 CREATE TABLE seller_profile (
     id_seller BIGSERIAL PRIMARY KEY,
     name VARCHAR(255) DEFAULT NULL,
-    phone BIGINT DEFAULT NULL,
     id_type_seller INT NOT NULL REFERENCES type_seller(id_type_seller)
 );
 
@@ -174,7 +182,7 @@ CREATE TABLE object_rooms (
     id_profile BIGINT NOT NULL REFERENCES object_profile(id_profile) ON DELETE CASCADE,
     id_room_type INT NOT NULL REFERENCES room_type(id_room_type),
     area NUMERIC(6,2) NOT NULL,
-    floor_number INT
+    floor_number INT NOT NULL DEFAULT 1
 );
 
 -- 16. Хронологическая история цен
@@ -184,15 +192,17 @@ CREATE TABLE price_history (
     date_recording TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     price_basis TEXT CHECK (price_basis IN ('total', 'per_sqm')),
     rent_period TEXT CHECK (rent_period IN ('month', 'year')),
-    price_amount NUMERIC(15,2) NOT NULL
+    price_amount NUMERIC(15,2) NOT NULL,
+    source_price_per_m2 NUMERIC(15,2) CHECK (source_price_per_m2 >= 0),
+    source_price_per_m2_rent_period TEXT CHECK (source_price_per_m2_rent_period IN ('month', 'year'))
 );
 
 -- 17. Тех-характеристики земельных участков
 CREATE TABLE spec_land (
     id_land BIGSERIAL PRIMARY KEY,
-    id_profile BIGINT NOT NULL REFERENCES object_profile(id_profile) ON DELETE CASCADE,
+    id_profile BIGINT NOT NULL CONSTRAINT spec_land_profile_unique UNIQUE REFERENCES object_profile(id_profile) ON DELETE CASCADE,
     id_vri INT DEFAULT NULL REFERENCES land_vri_types(id_vri),
-    is_fenced BOOLEAN,
+    is_fenced BOOLEAN NOT NULL DEFAULT FALSE,
     road_access VARCHAR(150) DEFAULT NULL,
     communication_package TEXT DEFAULT NULL,
     relief_shape VARCHAR(150) DEFAULT NULL
@@ -201,12 +211,12 @@ CREATE TABLE spec_land (
 -- 18. Параметры капитальных строений
 CREATE TABLE spec_building (
     id_building BIGSERIAL PRIMARY KEY,
-    id_profile BIGINT NOT NULL REFERENCES object_profile(id_profile) ON DELETE CASCADE,
+    id_profile BIGINT NOT NULL CONSTRAINT spec_building_profile_unique UNIQUE REFERENCES object_profile(id_profile) ON DELETE CASCADE,
     id_material INT DEFAULT NULL REFERENCES wall_material(id_material),
     building_year INT DEFAULT NULL,
     power_kwt INT DEFAULT NULL,
     engineering_infrastructure TEXT DEFAULT NULL,
-    is_has_security BOOLEAN,
+    is_has_security BOOLEAN NOT NULL DEFAULT FALSE,
     floor_load NUMERIC(5,2) DEFAULT NULL,
     logistics_markers TEXT DEFAULT NULL,
     total_floors INT DEFAULT NULL
@@ -215,17 +225,32 @@ CREATE TABLE spec_building (
 -- 19. Финансовые и юридические условия рынка
 CREATE TABLE spec_market_deal (
     id_market_deal BIGSERIAL PRIMARY KEY,
-    id_supply BIGINT NOT NULL REFERENCES market_supply(id_supply) ON DELETE CASCADE,
+    id_supply BIGINT NOT NULL CONSTRAINT spec_market_deal_supply_unique UNIQUE REFERENCES market_supply(id_supply) ON DELETE CASCADE,
     id_deal_type INT NOT NULL REFERENCES deal_types(id_deal_type),
     id_renovation INT DEFAULT NULL REFERENCES renovation_types(id_renovation),
     has_nds BOOLEAN DEFAULT NULL,
     is_gab BOOLEAN DEFAULT NULL,
     monthly_income NUMERIC(15,2) DEFAULT NULL,
-    renovation_state VARCHAR(150) DEFAULT NULL,
+    renovation_state VARCHAR(150) DEFAULT NULL CONSTRAINT spec_market_deal_renovation_state_check
+        CHECK (renovation_state IN ('черновая отделка', 'требуется ремонт', 'в хорошем состоянии', 'в отличном состоянии')),
     encumbrances_legal TEXT DEFAULT NULL
 );
 
 COMMENT ON COLUMN spec_market_deal.has_nds IS 'TRUE - цена с НДС, FALSE - без НДС, NULL - в объявлении не указано';
+
+-- 20. Очередь обработки описаний через Qwen
+CREATE TABLE description_ai_job (
+    id_supply BIGINT PRIMARY KEY REFERENCES market_supply(id_supply) ON DELETE CASCADE,
+    first_description TEXT,
+    fields TEXT[] NOT NULL,
+    completed_at TIMESTAMPTZ,
+    retry_after TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    model TEXT,
+    applied_values JSONB NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX description_ai_job_pending_idx
+    ON description_ai_job (id_supply) WHERE completed_at IS NULL;
 
 -- ==========================================================
 -- 3. ЗАПОЛНЕНИЕ СТАТИЧЕСКИХ СПРАВОЧНИКОВ (DML)

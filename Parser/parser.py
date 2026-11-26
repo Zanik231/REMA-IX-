@@ -3,4 +3,8 @@ import sys
 from rema_parser.cli import main
 
 if __name__ == "__main__":
-    sys.exit(main() or 0)
+    if main is None:
+        print("Функция main из rema_parser.cli не найдена! Проверь целостность файлов!")
+        sys.exit(-1)
+    else:
+        sys.exit(main())

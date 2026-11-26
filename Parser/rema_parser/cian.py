@@ -1,4 +1,4 @@
-"""Циан: запрос коммерческой выдачи через поиск профиля агента."""
+"""Циан: публичные карточки; кабинет агента — дополнительный режим."""
 import json
 import os
 import time
@@ -11,6 +11,7 @@ from .performance import measurements
 from .records import (
     HTTP_TIMEOUT, STATUS_FOUND, USER_AGENT, SourceError, address_fields,
     new_listing, normalize_listing, operations, sanitize_text, to_float, to_int,
+    PROPERTY_VIEWS, VIEW_LAND, property_kinds,
 )
 from .settings import PROJECT_ROOT
 
@@ -20,7 +21,7 @@ PAGE_MARKER = '"$page"'
 OBJECT_TYPES = {
     "office": "Офис", "warehouse": "Склад", "industry": "Производство",
     "shoppingArea": "Торговое", "freeAppointment": "Нежилое",
-    "building": "Здание", "business": "Готовый бизнес",
+    "building": "Здание", "business": "Готовый бизнес", "freeAppointmentObject": "Нежилое",
 }
 
 
@@ -28,11 +29,19 @@ def _json_object(value):
     return value if isinstance(value, dict) else {}
 
 
-def _read_query(operation):
-    variable = f"REMA_CIAN_{operation.upper()}_QUERY"
-    path = PROJECT_ROOT / Path(os.getenv(variable) or f"config/cian-{operation}.json")
+def _read_query(operation, *, kind="commercial", optional=False):
+    prefix = "land-" if kind == "land" else ""
+    env_prefix = "REMA_CIAN_LAND" if kind == "land" else "REMA_CIAN"
+    variable = f"{env_prefix}_{operation.upper()}_QUERY"
+    configured = os.getenv(variable)
+    path = PROJECT_ROOT / Path(configured or f"config/cian-{prefix}{operation}.json")
     try:
         query = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError as error:
+        if optional and not configured:
+            print(f"[cian/land/{operation}] Для сбора участков сохраните JSON запроса в {path}.")
+            return None
+        raise SourceError(f"Не найден JSON запроса Циан в {path}.") from error
     except (OSError, ValueError) as error:
         raise SourceError(f"Не удалось прочитать JSON запроса из {path}.") from error
     if not isinstance(query, dict) or not query:
@@ -80,7 +89,7 @@ def _price(terms):
     price_type = terms.get("priceType")
     if price_type in (None, "all", "total", "whole"):
         basis = "total"
-    elif price_type in ("squareMeter", "square_meter", "perSquareMeter", "per_sqm"):
+    elif price_type in ("squareMeter", "square_meter", "perSquareMeter", "per_sqm", "forMeter"):
         basis = "per_sqm"
     else:
         return {}
@@ -89,12 +98,13 @@ def _price(terms):
         price = to_float(terms.get("price"))
     if price is None or price < 0:
         return {}
-    period = terms.get("period") or terms.get("rentPeriod")
+    period = terms.get("period") or terms.get("rentPeriod") or terms.get("paymentPeriod")
+    period = {"monthly": "month", "annual": "year", "yearly": "year"}.get(period, period)
     return {"price": price, "price_basis": basis,
             "rent_period": period if period in ("month", "year") else None}
 
 
-def _record(item, operation):
+def _record(item, operation, *, kind="commercial"):
     item = _json_object(item)
     offer = _json_object(item.get("offer")) or item
     href = offer.get("fullUrl") or offer.get("url")
@@ -105,7 +115,13 @@ def _record(item, operation):
                                          (parts.hostname or "").endswith(".cian.ru")):
         raise SourceError("В объявлении Циан указана ссылка на другой сайт.")
     path = parts.path.strip("/").split("/")
-    if len(path) != 3 or path[:2] != [operation, "commercial"]:
+    if len(path) != 3 or path[0] != operation:
+        return None
+    category = sanitize_text(offer.get("category")).removesuffix(operation.title())
+    is_land = PROPERTY_VIEWS[kind] == VIEW_LAND
+    is_land_offer = (path[1] == "suburban" and category == "land"
+                     or path[1] == "commercial" and category == "commercialLand")
+    if (is_land and not is_land_offer) or (not is_land and (is_land_offer or path[1] != "commercial")):
         return None
     external_id = path[-1]
     if not external_id.isascii() or not external_id.isdecimal() or len(external_id) > 100:
@@ -115,13 +131,18 @@ def _record(item, operation):
     geo_parts = [_json_object(part) for part in geo.get("address", [])] if isinstance(geo.get("address"), list) else []
     names = [sanitize_text(part.get("name")) for part in geo_parts]
     address = ", ".join(filter(None, names)) or sanitize_text(geo.get("userInput"))
-    category = sanitize_text(offer.get("category")).removesuffix(operation.title())
     record = new_listing(SOURCE_NAME, external_id, parts._replace(query="", fragment="").geturl(), operation)
+    area_raw, area_unit = offer.get("totalArea"), "м²"
+    if is_land:
+        if offer.get("landArea") is not None:
+            area_raw, area_unit = offer["landArea"], "сотка"
+        elif category != "commercialLand":
+            area_raw = None
     record.update(
-        check_status=STATUS_FOUND, title=sanitize_text(offer.get("title")) or None,
+        check_status=STATUS_FOUND, title=sanitize_text(offer.get("title")) or None, object_view=PROPERTY_VIEWS[kind],
         description=offer.get("description") if isinstance(offer.get("description"), str) else None,
         object_type_raw=OBJECT_TYPES.get(category),
-        area_raw=offer.get("totalArea"), area_unit_raw="м²", floor=to_int(offer.get("floorNumber")),
+        area_raw=area_raw, area_unit_raw=area_unit, floor=to_int(offer.get("floorNumber")),
         **address_fields(address),
     )
     for part in geo_parts:
@@ -130,13 +151,13 @@ def _record(item, operation):
             record[key] = sanitize_text(part.get("name")) or record.get(key)
     record.update(_price(_json_object(offer.get("bargainTerms"))))
     normalize_listing(record)
-    if record["area_m2"] is None:
-        raise SourceError(f"В карточке {external_id} отсутствует площадь.")
     return record
 
 
-def _records(session, args, operation):
-    query = _read_query(operation)
+def _records(session, args, operation, *, kind="commercial"):
+    query = _read_query(operation, kind=kind, optional=kind == "land" and args.property_type == "both")
+    if query is None:
+        return
     if args.pages > 1 and PAGE_MARKER not in query:
         raise SourceError('Замените номер страницы в теле запроса на "$page" или укажите --pages 1.')
     seen = set()
@@ -148,7 +169,7 @@ def _records(session, args, operation):
         added = 0
         for item in items:
             try:
-                record = _record(item, operation)
+                record = _record(item, operation, kind=kind)
             except (SourceError, ValueError) as error:
                 print(f"[cian/{operation}] {error}")
                 failures += 1
@@ -161,7 +182,7 @@ def _records(session, args, operation):
             if args.limit and len(seen) >= args.limit:
                 break
         if not added:
-            raise SourceError(f"Страница {page}: отсутствуют новые коммерческие карточки нужного типа сделки.")
+            raise SourceError(f"Страница {page}: отсутствуют новые карточки нужного раздела и типа сделки.")
         if args.limit and len(seen) >= args.limit:
             break
         if page < args.pages:
@@ -170,7 +191,7 @@ def _records(session, args, operation):
         raise SourceError(f"Ошибки разбора карточек: {failures}.")
 
 
-def collect(args, _db):
+def _collect_agent(args):
     errors = []
     seen = set()
     with requests.Session() as session:
@@ -179,14 +200,22 @@ def collect(args, _db):
             "Accept": "application/json", "Origin": "https://www.cian.ru",
             "Referer": "https://www.cian.ru/",
         })
-        for operation in operations(args.operation):
-            try:
-                for record in _records(session, args, operation):
-                    external_id = record["external_id"]
-                    if external_id not in seen:
-                        seen.add(external_id)
-                        yield record
-            except SourceError as error:
-                errors.append(f"{operation}: {error}")
+        for kind in property_kinds(args):
+            for operation in operations(args.operation):
+                try:
+                    for record in _records(session, args, operation, kind=kind):
+                        external_id = record["external_id"]
+                        if external_id not in seen:
+                            seen.add(external_id)
+                            yield record
+                except SourceError as error:
+                    errors.append(f"{kind}/{operation}: {error}")
     if errors:
         raise SourceError(" | ".join(errors))
+
+
+def collect(args, _db):
+    from .cian_public import audit_records, collect_public
+
+    records = _collect_agent(args) if getattr(args, "cian_agent_api", False) else collect_public(args, defer_screenshot=_db is not None)
+    yield from audit_records(records, getattr(args, "cian_audit", "logs/cian-fields.json"))

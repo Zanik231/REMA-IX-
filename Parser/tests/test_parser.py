@@ -11,7 +11,7 @@ import uuid
 import zipfile
 
 from rema_parser import parsing
-from rema_parser.database import DbWriter
+from rema_parser.database import DbWriter, ensure_source_price_columns
 from rema_parser.export import EXPORT_FIELDS, db_export_row, export_records
 from rema_parser.settings import PROJECT_ROOT
 
@@ -28,6 +28,15 @@ def record(ext_id='test-1', **changes):
 
 
 class ParserTests(unittest.TestCase):
+    def test_all_sources_continue_after_collector_exception(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from rema_parser import cli
+        with patch('sys.argv', ['parser', '--source', 'all', '--no-db']), redirect_stderr(StringIO()), \
+                patch.object(cli, '_collect', side_effect=[RuntimeError('source error'), 0, 0]) as collect:
+            self.assertEqual(cli.main(), 3)
+        self.assertEqual([call.args[0] for call in collect.call_args_list], list(cli.SOURCES))
+
     def test_qwen_keeps_supported_facts_from_partial_response(self):
         from rema_parser.description_ai import extract
 
@@ -142,6 +151,74 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(_read_facts(payload, _description_fragments(description), list(response)),
                          {"floors_total": 2, "engineering": "вода, отопление", "monthly_income": 65000})
 
+    def test_qwen_keeps_multiple_logistics_quotes_including_fragments_after_nine(self):
+        from rema_parser.description_ai import extract
+
+        fragments = ["Описание"] * 9 + ["Есть пандус для разгрузки.", "Парковка."]
+        response = {"logistics": [
+            {"v": "Парковка", "s": 11},
+            {"v": "пандус для разгрузки", "s": 10},
+            {"v": "Парковка", "s": 12},
+            {"v": "Парковка", "s": 10},
+        ]}
+        session = MagicMock()
+        session.post.return_value.json.return_value = {"message": {"content": json.dumps(response)}}
+        evidence = {}
+        self.assertEqual(extract(session, "http://ollama.test/api/chat", "qwen", "\n".join(fragments),
+                                 ["logistics"], 10, evidence=evidence),
+                         {"logistics": "пандус для разгрузки\nПарковка"})
+        self.assertEqual(evidence, {"logistics": fragments[9:]})
+        request = session.post.call_args.kwargs["json"]
+        logistics = request["format"]["properties"]["logistics"]
+        self.assertEqual(logistics["type"], "array")
+        self.assertEqual(logistics["items"]["properties"]["s"]["maximum"], 11)
+        self.assertTrue(request["messages"][1]["content"].endswith("[11] Парковка."))
+
+    def test_qwen_rejects_rounded_power(self):
+        from rema_parser.description_ai import _read_facts
+
+        for quote, value, expected in (
+            ("Выделено 15,5 кВт.", 15, {}),
+            ("Выделено 15.5 кВт.", 16, {}),
+            ("Выделено 15, 5 кВт.", 15.5, {}),
+            ("Выделено 15,0 кВт.", 15, {"power_kw": 15}),
+            ("Выделено 1 500 кВт.", 1500, {"power_kw": 1500}),
+        ):
+            with self.subTest(quote=quote, value=value):
+                response = {"power_kw": {"v": value, "s": 1}}
+                payload = {"message": {"content": json.dumps(response)}}
+                self.assertEqual(_read_facts(payload, [quote], ["power_kw"]), expected)
+
+    def test_qwen_requires_matching_power_in_kw_in_the_cited_fragment(self):
+        from rema_parser.description_ai import _read_facts
+
+        for quote, value, expected in (
+            ("Две комнаты + подпол, отопление, 380 В, вытяжка.", 380, {}),
+            ("Напряжение 380 V; мощность 15 кВт.", 380, {}),
+            ("Напряжение 380 V; мощность 15 кВт.", 15, {"power_kw": 15}),
+            ("Электричество: 380.", 380, {}),
+            ("Расход — 380 кВт·ч.", 380, {}),
+            ("Расход — 380 kWh.", 380, {}),
+            ("Выделенная мощность 380 kW.", 380, {"power_kw": 380}),
+        ):
+            with self.subTest(quote=quote, value=value):
+                response = {"power_kw": {"v": value, "s": 1}}
+                payload = {"message": {"content": json.dumps(response)}}
+                self.assertEqual(_read_facts(payload, [quote], ["power_kw"]), expected)
+
+    def test_qwen_does_not_apply_a_floor_ceiling_height_to_a_building(self):
+        from rema_parser.description_ai import _read_facts
+
+        for fragments, expected in (
+            (["Продаётся здание.", "В цоколе потолки 3 м.", "На втором этаже потолки 4 м."], {}),
+            (["Продаётся здание.", "В цоколе потолки 3 м."], {}),
+            (["Сдаётся помещение.", "Сдам цоколь с потолками 3 м."], {"ceiling_height_m": 3}),
+            (["Продаётся здание.", "Во всём здании потолки 3 м."], {"ceiling_height_m": 3}),
+        ):
+            with self.subTest(fragments=fragments):
+                payload = {"message": {"content": '{"ceiling_height_m":{"v":3,"s":2}}'}}
+                self.assertEqual(_read_facts(payload, fragments, ["ceiling_height_m"]), expected)
+
     def test_qwen_keeps_address_abbreviations_and_checks_each_room_reference(self):
         from rema_parser.description_ai import _description_fragments, _read_facts
 
@@ -202,7 +279,7 @@ class ParserTests(unittest.TestCase):
         from rema_parser.qwen_sample import FIELDS_RU
 
         self.assertEqual(set(FIELDS), set(FIELDS_RU))
-        values = {"operation_kind": "sale", "floor": 0, "has_nds": False, "street": " "}
+        values = {"operation_kind": "sale", "object_view": "Земля", "floor": 0, "has_nds": False, "street": " "}
         missing = missing_fields(values)
         self.assertIn("street", missing)
         self.assertIn("land_vri", missing)
@@ -375,6 +452,8 @@ class ParserTests(unittest.TestCase):
             ('45 000 руб./мес.', (45000, 'total', 'month')),
             ('45,5 т.р.', (45500, 'total', None)),
             ('45000 руб.', (45000, 'total', None)),
+            ('98,2 тыс.руб. за сотку', (982, 'per_sqm', None)),
+            ('20 000 руб./сотка в год', (200, 'per_sqm', 'year')),
         ):
             with self.subTest(text=text):
                 price = parsing.parse_price(text)
@@ -397,6 +476,50 @@ class ParserTests(unittest.TestCase):
         html = '<span class="realty_stat">(Найдено 0)</span>'
         with patch.object(parsing, 'http_get', return_value=parsing.Fetch('ok', 200, html, None)):
             self.assertEqual(parsing.crawl_listing(3), ({}, True))
+        html = '<td class="tableh1">Сдаю » Земля <span class="realty_stat">(0)</span></td>'
+        with patch.object(parsing, 'http_get', return_value=parsing.Fetch('ok', 200, html, None)):
+            self.assertEqual(parsing.crawl_listing(3, operation_kind='rent', object_view='Земля'),
+                             ({}, True))
+
+    def test_ru09_land_uses_plot_area_without_building_type(self):
+        html = """
+        <table><tr><td class="navigation"><a href="/realty?type=1&amp;otype=5">Земля</a></td></tr>
+        <tr class="realty_detail_attr"><td>Площадь участка</td><td>11.1&nbsp;сот</td></tr>
+        <tr class="realty_detail_attr"><td>Тип участка</td><td>Земельный участок</td></tr></table>
+        <div class="realty_detail_price">1 090 000 руб. (98,2 тыс.руб. за сотку)</div>
+        """
+        with patch.object(parsing, 'http_get', return_value=parsing.Fetch('ok', 200, html, None)), \
+                patch.object(parsing.time, 'sleep'):
+            rec = parsing.process_one('123', '')
+        self.assertEqual(rec['check_status'], parsing.STATUS_FOUND)
+        self.assertEqual(rec['area_m2'], 1110)
+        self.assertEqual(rec['source_price_per_m2'], 982)
+        self.assertEqual(db_export_row(rec)['price_history.source_price_per_m2'], 982)
+        self.assertEqual(rec['object_type'], 'Земельный участок')
+        self.assertEqual(db_export_row(rec)['object_view.name'], 'Земля')
+
+    def test_avito_and_cian_land_cards(self):
+        from rema_parser import avito, cian
+
+        html = """
+        <h1 itemprop="name">Участок, 10 сот.</h1>
+        <ul data-marker="item-view/item-params"><li>Площадь, сот.: 10</li></ul>
+        """
+        url = 'https://www.avito.ru/tomsk/zemelnye_uchastki/uchastok_123'
+        avito_record = avito._detail(html, 'sale', url, kind='land')
+        self.assertEqual((avito_record['object_view'], avito_record['area_m2']), ('Земля', 1000))
+        offer = {'fullUrl': 'https://tomsk.cian.ru/sale/suburban/123/', 'category': 'landSale', 'landArea': 10}
+        cian_record = cian._record(offer, 'sale', kind='land')
+        self.assertEqual((cian_record['object_view'], cian_record['area_m2']), ('Земля', 1000))
+        self.assertIsNone(cian._record({**offer, 'category': 'houseSale'}, 'sale', kind='land'))
+
+    def test_ai_requests_spec_land_only_for_land(self):
+        from rema_parser.description_ai import LAND_FIELDS, missing_fields
+
+        for view in ('Коммерческая', 'Жилая', 'Сооружения'):
+            fields = missing_fields({'object_view': view, 'operation_kind': 'sale'})
+            self.assertIn('cadastral_number', fields)
+            self.assertFalse(LAND_FIELDS.keys() & set(fields))
 
     def test_unknown_numeric_fields_and_addresses(self):
         self.assertEqual(parsing.to_float('75, 6'), 75.6)
@@ -429,22 +552,28 @@ class ParserTests(unittest.TestCase):
         db.active_external_ids.return_value = {'sale-gone'}
         with patch('sys.argv', ['parser', '--operation', 'both']), \
                 patch.object(cli, 'DbWriter', return_value=db), \
-                patch.object(parsing, 'crawl_listing', side_effect=[({'sale-1': 'card'}, True), ({'rent-1': 'card'}, False)]), \
-                patch.object(parsing, 'process_one', side_effect=lambda ext, text, details, op: record(ext, operation_kind=op)) as process:
+                patch.object(parsing, 'crawl_listing', side_effect=[
+                    ({'sale-1': 'card'}, True), ({'rent-1': 'card'}, False),
+                    ({'land-1': 'card'}, False), ({}, True),
+                ]), patch.object(parsing, 'process_one', side_effect=lambda ext, text, details, op, *, object_view:
+                                 record(ext, operation_kind=op, object_view=object_view)) as process:
             self.assertEqual(cli.main(), 0)
-        db.active_external_ids.assert_called_once_with('sale')
-        self.assertEqual({call.args[0] for call in process.call_args_list}, {'sale-1', 'rent-1', 'sale-gone'})
+        self.assertEqual([(call.args[0], call.kwargs['object_view']) for call
+                          in db.active_external_ids.call_args_list],
+                         [('sale', 'Коммерческая'), ('rent', 'Земля')])
+        self.assertEqual({call.args[0] for call in process.call_args_list},
+                         {'sale-1', 'rent-1', 'land-1', 'sale-gone'})
 
     def test_rent_limit_does_not_check_removals(self):
         from rema_parser import cli
         db = MagicMock()
         db.stats = {'errors': 0}
-        with patch('sys.argv', ['parser', '--operation', 'rent', '--limit', '1']), \
+        with patch('sys.argv', ['parser', '--property-type', 'commercial', '--operation', 'rent', '--limit', '1']), \
                 patch.object(cli, 'DbWriter', return_value=db), \
                 patch.object(parsing, 'crawl_listing', return_value=({'rent-1': 'card'}, True)) as crawl, \
                 patch.object(parsing, 'process_one', return_value=record('rent-1', operation_kind='rent')):
             self.assertEqual(cli.main(), 0)
-        crawl.assert_called_once_with(parsing.PAGES_RU09, 1, 'rent')
+        crawl.assert_called_once_with(parsing.PAGES_RU09, 1, 'rent', object_view='Коммерческая', errors=[])
         db.active_external_ids.assert_not_called()
 
     def test_export_columns_exist_in_schema(self):
@@ -458,6 +587,99 @@ class ParserTests(unittest.TestCase):
             table, column = name.split('.')
             self.assertIn(column, tables[table], name)
         self.assertEqual(set(db_export_row(record())), set(EXPORT_FIELDS))
+
+    def test_calculates_price_per_m2_from_total(self):
+        html = self.detail_html().replace('1 200 руб. за м<sup>2</sup> в год',
+                                          '45 000 руб./мес. (999 руб./м²)')
+        with patch.object(parsing, 'http_get', return_value=parsing.Fetch('ok', 200, html, None)), \
+                patch.object(parsing.time, 'sleep'):
+            rec = parsing.process_one('123', '', operation_kind='rent')
+        self.assertEqual(rec['price'], 45000)
+        self.assertEqual(rec['rent_period'], 'month')
+        self.assertEqual(rec['price_per_m2'], 595.24)
+        self.assertEqual(rec['source_price_per_m2'], 999)
+        self.assertEqual(rec['source_price_per_m2_rent_period'], 'month')
+        self.assertEqual(db_export_row(rec)['price_history.source_price_per_m2'], 999)
+        self.assertEqual(db_export_row(rec)['price_history.source_price_per_m2_rent_period'], 'month')
+        explicit_year = parsing.finalize(dict(rec, source_price_per_m2_rent_period='year'))
+        self.assertEqual(explicit_year['source_price_per_m2_rent_period'], 'year')
+        unspecified = parsing.finalize(dict(rec, rent_period=None, source_price_per_m2_rent_period=None))
+        self.assertIsNone(unspecified['source_price_per_m2_rent_period'])
+        self.assertNotIn('price_per_m2', db_export_row(rec))
+        land = record(area_raw='10', area_unit_raw='соток', price_basis='total')
+        self.assertEqual(land['price_per_m2'], 1000)
+        self.assertIsNone(land['source_price_per_m2'])
+        for changes in ({'price_basis': 'per_sqm'}, {'area_raw': None},
+                        {'area_raw': 0}, {'price': None}):
+            with self.subTest(changes=changes):
+                self.assertIsNone(parsing.finalize(dict(rec, **changes))['price_per_m2'])
+
+    def test_reads_ru09_source_rate_from_adjacent_price_cell(self):
+        html = self.detail_html().replace(
+            '<div class="realty_detail_price inline">1 200 руб. за м<sup>2</sup> в год</div>',
+            """
+            <div class="realty_detail_price">200 000 руб.</div>
+            <table class="realty_detail_additional_block">
+              <tr><td><strong>Условия</strong></td></tr>
+              <tr><td><table><tr>
+                <td><div class="realty_detail_price inline">200 000 руб.</div></td>
+                <td>(620 руб. за м<sup>2</sup>). Коммунальные услуги НЕ входят в цену.</td>
+              </tr></table></td></tr>
+            </table>
+            """,
+        )
+        for detail_nodes in (parsing.etree, None):
+            with self.subTest(accelerated=detail_nodes is not None), patch.object(
+                    parsing, "etree", detail_nodes):
+                with patch.object(parsing, "http_get", return_value=parsing.Fetch("ok", 200, html, None)), \
+                        patch.object(parsing.time, "sleep"):
+                    rec = parsing.process_one("4955389", "", operation_kind="rent")
+                self.assertEqual(rec["price"], 200_000)
+                self.assertEqual(rec["source_price_per_m2"], 620)
+                self.assertNotEqual(rec["price_per_m2"], 620)
+                self.assertEqual(db_export_row(rec)["price_history.source_price_per_m2"], 620)
+
+    def test_reads_ru09_rate_after_repeated_price_in_same_cell(self):
+        html = self.detail_html().replace(
+            '<div class="realty_detail_price inline">1 200 руб. за м<sup>2</sup> в год</div>',
+            """
+            <div class="realty_detail_price">12 500 руб.</div>
+            <table class="realty_detail_additional_block">
+              <tr><td><strong>Условия</strong></td></tr>
+              <tr><td><div class="realty_detail_price inline">12 500 руб.</div>
+                (1 470 руб. за м<sup>2</sup>). Коммунальные услуги входят в цену.
+              </td></tr>
+            </table>
+            """,
+        )
+        for detail_nodes in (parsing.etree, None):
+            with self.subTest(accelerated=detail_nodes is not None), patch.object(
+                    parsing, "etree", detail_nodes):
+                details = parsing.parse_detail_html(html)
+                self.assertEqual(details["price"], 12500)
+                self.assertEqual(details["source_price_per_m2"], 1470)
+
+    def test_reads_source_rate_from_avito_and_cian(self):
+        from rema_parser import avito, cian
+
+        html = """
+        <h1 data-marker="item-view/title-info">Офис, 75 м²</h1>
+        <span data-marker="item-view/item-price">45 000 ₽</span><span>999,50 ₽/м² в год</span>
+        """
+        url = 'https://www.avito.ru/tomsk/kommercheskaya_nedvizhimost/ofis_123'
+        listing = avito._detail(html, 'rent', url)
+        self.assertEqual(listing['price_per_m2'], 600)
+        self.assertEqual(listing['source_price_per_m2'], 999.5)
+        self.assertEqual(listing['source_price_per_m2_rent_period'], 'year')
+        offer = {
+            'fullUrl': 'https://tomsk.cian.ru/rent/commercial/123/',
+            'category': 'officeRent', 'totalArea': 75,
+            'bargainTerms': {'priceRur': 999.5, 'priceType': 'squareMeter', 'period': 'year'},
+        }
+        listing = cian._record(offer, 'rent')
+        self.assertIsNone(listing['price_per_m2'])
+        self.assertEqual(listing['source_price_per_m2'], 999.5)
+        self.assertEqual(listing['source_price_per_m2_rent_period'], 'year')
 
     def test_export_omits_inferred_fields_and_defaults(self):
         row = db_export_row(record(description='100 кВт', power_kw=100, has_security=True, has_nds=True))
@@ -526,6 +748,31 @@ class DatabaseTests(unittest.TestCase):
         self.writer.cur.execute(query)
         return self.writer.cur.fetchone()[0]
 
+    def test_land_queue_backfills_spec_land_once_and_keeps_previous_facts(self):
+        from rema_parser import description_ai
+
+        self.writer.save(record('commercial'))
+        self.writer.save(record('plot', object_view='Земля', object_type_raw='ИЖС',
+                                description='Участок огорожен.'))
+        self.assertEqual(self.writer.active_external_ids('sale'), {'commercial'})
+        self.assertEqual(self.writer.active_external_ids('sale', object_view='Земля'), {'plot'})
+        self.assertTrue(description_ai.LAND_FIELDS.keys() <= set(self.scalar('SELECT fields FROM description_ai_job')))
+        self.writer.cur.execute("UPDATE description_ai_job SET fields=ARRAY['has_nds'], "
+                                "completed_at=clock_timestamp(), first_description=NULL, "
+                                """applied_values='{"has_nds": false}'::jsonb""")
+        self.writer.commit()
+        config = {'dsn': os.environ['REMA_TEST_DSN'], 'options': f'-c search_path={self.schema_name}'}
+        with patch.object(description_ai, 'extract_with_recheck',
+                          return_value=({'land_fenced': True}, None)) as extract:
+            self.assertEqual(description_ai.process_queue(config), 0)
+            self.assertEqual(description_ai.process_queue(config), 0)
+        extract.assert_called_once()
+        self.assertEqual(extract.call_args.args[3], 'Участок огорожен.')
+        self.assertEqual(set(extract.call_args.args[4]), description_ai.LAND_FIELDS.keys())
+        self.assertTrue(self.scalar('SELECT is_fenced FROM spec_land'))
+        self.assertEqual(self.scalar('SELECT applied_values FROM description_ai_job'),
+                         {'has_nds': False, 'land_fenced': True})
+
     def test_description_enrichment_runs_once_and_prefers_site_values(self):
         from requests import ConnectionError
         from rema_parser import description_ai
@@ -576,12 +823,62 @@ class DatabaseTests(unittest.TestCase):
             "WHERE s.external_obj_id='new'")
         self.assertEqual(self.writer.cur.fetchone(), (False, None, 20, 2, 65000))
 
+    def test_older_archive_preserves_current_offer_and_history(self):
+        from datetime import timedelta
+
+        current = record()
+        self.writer.save(current)
+        self.writer.save(record(price=200, archive_snapshot=True,
+                                checked_at=current["checked_at"] - timedelta(days=1)))
+        self.assertEqual(self.writer.stats["skipped"], 1)
+        self.assertEqual(self.scalar("SELECT price_amount FROM price_history"), current["price"])
+        self.assertEqual(self.scalar("SELECT count(*) FROM price_history"), 1)
+
+    def test_overlapping_writers_add_one_offer_and_price(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        config = {'dsn': os.environ['REMA_TEST_DSN'], 'options': f'-c search_path={self.schema_name}'}
+        def collect_again():
+            other = DbWriter(config)
+            try:
+                other.save(record())
+            finally:
+                other.close()
+            return other.stats
+
+        self.writer.save(record())
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            follower = executor.submit(collect_again)
+            self.writer.commit()
+            self.assertEqual(follower.result(timeout=15)['updated'], 1)
+        self.assertEqual(self.scalar("SELECT count(*) FROM price_history"), 1)
+        self.assertEqual(self.scalar("SELECT count(*) FROM market_supply"), 1)
+
+    def test_queue_reads_final_commit_after_empty_poll(self):
+        from rema_parser import description_ai
+        from threading import Event
+
+        done = Event()
+        def finish_collection(_timeout):
+            self.writer.save(record(description="Офис."))
+            self.writer.commit()
+            done.set()
+
+        config = {'dsn': os.environ['REMA_TEST_DSN'], 'options': f'-c search_path={self.schema_name}'}
+        with patch.object(done, 'wait', side_effect=finish_collection) as idle, patch.object(
+                description_ai, 'extract_with_recheck', return_value=({}, None)) as infer:
+            self.assertEqual(description_ai.process_queue(config, collection_done=done), 0)
+        idle.assert_called_once()
+        infer.assert_called_once()
+        self.assertEqual(self.scalar("SELECT count(*) FROM description_ai_job WHERE completed_at IS NOT NULL"), 1)
+
     def test_insert_repeat_price_change_and_geography(self):
         self.assertEqual(self.scalar('SELECT count(*) FROM market_supply'), 0)
         r = record(street='ул. Новая', house_number='3',
                    district_or_okrug='Томский муниципальный район', settlement='д. Кандинка')
-        self.writer.save(r)
-        self.writer.save(r)
+        first_price = self.writer.save(r, track_price=True)
+        self.assertIsNotNone(first_price)
+        self.assertEqual(self.writer.save(r, track_price=True), first_price)
         self.assertEqual(self.writer.stats['errors'], 0)
         self.assertEqual(self.scalar('SELECT count(*) FROM market_supply'), 1)
         self.assertEqual(self.scalar('SELECT count(*) FROM price_history'), 1)
@@ -590,8 +887,12 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.scalar('SELECT count(*) FROM source_platform'), 3)
         self.assertEqual(self.scalar('SELECT count(*) FROM deal_types'), 5)
         r['price'] += 100
-        self.writer.save(r)
-        self.assertEqual(self.scalar('SELECT count(*) FROM price_history'), 2)
+        changed_price = self.writer.save(r, track_price=True)
+        self.assertGreater(changed_price, first_price)
+        r['price'] -= 100
+        reverted_price = self.writer.save(r, track_price=True)
+        self.assertGreater(reverted_price, changed_price)
+        self.assertEqual(self.scalar('SELECT count(*) FROM price_history'), 3)
 
     def test_rent_persistence_price_basis_period_and_scope(self):
         sale = record('sale-1')
@@ -605,12 +906,35 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.writer.active_external_ids('rent'), {'rent-1'})
         self.writer.cur.execute("SELECT ph.price_amount, ph.price_basis, ph.rent_period FROM price_history ph JOIN market_supply ms USING(id_supply) WHERE external_obj_id='rent-1'")
         self.assertEqual(self.writer.cur.fetchall(), [(1200, 'per_sqm', 'year')])
-        rent['rent_period'] = 'month'
+        rent['rent_period'] = rent['source_price_per_m2_rent_period'] = 'month'
         self.writer.save(rent)
         rent['price_basis'] = 'total'
+        rent['source_price_per_m2'] = rent['source_price_per_m2_rent_period'] = None
         self.writer.save(rent)
         self.assertEqual(self.scalar("SELECT count(*) FROM price_history ph JOIN market_supply ms USING(id_supply) WHERE external_obj_id='rent-1'"), 3)
         self.assertEqual(self.scalar('SELECT count(*) FROM deal_types'), 5)
+
+    def test_source_rate_migration_and_changes_with_same_total(self):
+        listing = record(operation_kind='rent', price_basis='total', rent_period='month')
+        self.writer.save(listing)
+        self.writer.cur.execute("ALTER TABLE price_history DROP COLUMN source_price_per_m2, "
+                                "DROP COLUMN source_price_per_m2_rent_period")
+        self.writer.commit()
+        ensure_source_price_columns(self.writer.conn)
+        ensure_source_price_columns(self.writer.conn)
+
+        self.writer.save(listing)
+        listing.update(source_price_per_m2=999.5, source_price_per_m2_rent_period='year')
+        self.writer.save(listing)
+        self.writer.save(listing)
+        listing.update(source_price_per_m2=None, source_price_per_m2_rent_period=None)
+        self.writer.save(listing)
+        self.writer.cur.execute(
+            "SELECT source_price_per_m2::float8, source_price_per_m2_rent_period "
+            "FROM price_history ORDER BY id_history"
+        )
+        self.assertEqual(self.writer.cur.fetchall(), [(None, None), (999.5, 'year'), (None, None)])
+        self.assertEqual(self.writer.stats['errors'], 0)
 
     def test_failed_check_removal_and_reactivation(self):
         r = record()
@@ -656,18 +980,22 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.writer.stats['prices'], 3)
         self.assertEqual(self.writer.stats['errors'], 0)
 
-    def test_spec_update_preserves_first_row_when_duplicates_exist(self):
-        r = record('duplicate-spec', floors_total=2, finish_state='старое')
+    def test_spec_update_keeps_one_row_and_normalizes_renovation(self):
+        from psycopg2.errors import UniqueViolation
+
+        r = record('duplicate-spec', floors_total=2, finish_state='Черновая отделка.')
         self.writer.save(r)
-        self.writer.cur.execute('INSERT INTO spec_building (id_profile, total_floors) '
-                                'SELECT id_profile, 99 FROM object_profile')
-        self.writer.cur.execute('INSERT INTO spec_market_deal (id_supply, id_deal_type, renovation_state) '
-                                "SELECT id_supply, 1, 'дубликат' FROM market_supply")
-        self.writer.save(dict(r, floors_total=3, finish_state='новое', notes=[]))
-        self.writer.cur.execute('SELECT total_floors FROM spec_building ORDER BY id_building')
-        self.assertEqual(self.writer.cur.fetchall(), [(3,), (99,)])
-        self.writer.cur.execute('SELECT renovation_state FROM spec_market_deal ORDER BY id_market_deal')
-        self.assertEqual(self.writer.cur.fetchall(), [('новое',), ('дубликат',)])
+        for query in ('INSERT INTO spec_building (id_profile) SELECT id_profile FROM object_profile',
+                      'INSERT INTO spec_market_deal (id_supply, id_deal_type) SELECT id_supply, 1 FROM market_supply'):
+            self.writer.cur.execute('SAVEPOINT duplicate_spec')
+            with self.assertRaises(UniqueViolation):
+                self.writer.cur.execute(query)
+            self.writer.cur.execute('ROLLBACK TO SAVEPOINT duplicate_spec')
+        self.writer.save(dict(r, floors_total=3, finish_state='оборудование', notes=[]))
+        self.assertEqual(self.scalar('SELECT total_floors FROM spec_building'), 3)
+        self.assertEqual(self.scalar('SELECT renovation_state FROM spec_market_deal'), 'черновая отделка')
+        self.writer.save(dict(r, finish_state='Требуется ремонт', notes=[]))
+        self.assertEqual(self.scalar('SELECT renovation_state FROM spec_market_deal'), 'требуется ремонт')
         self.assertEqual(self.writer.stats['errors'], 0)
 
 

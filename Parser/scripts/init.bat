@@ -9,6 +9,8 @@ if errorlevel 1 exit /b 1
 if /i "%~1"=="recreate" (
     "%PY%" scripts\db_admin.py --recreate
 ) else (
+    call "%~dp0install_media.bat"
+    if errorlevel 1 exit /b 1
     "%PY%" scripts\db_admin.py
 )
 exit /b %ERRORLEVEL%

@@ -8,6 +8,13 @@ logs/*
 !logs/.gitkeep
 .pg-test/
 /config/cian-cookie.txt
+/config/cian-browser/
+/.captcha-python/
+/.captcha-runtime/
+/models/cian-rotation/
 /config/cian-sale.json
 /config/cian-rent.json
+/config/cian-land-sale.json
+/config/cian-land-rent.json
 /backup/
+/media/
