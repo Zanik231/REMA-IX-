@@ -33,11 +33,125 @@ def offer(**changes):
 
 
 class CianTests(unittest.TestCase):
+    def test_bad_labels_and_null_fact_lists_preserve_structured_fields(self):
+        labels = fact('Общая площадь', 'уточняйте') + fact('Дата публикации', 'вчера')
+        data = offer(publicationDate='2026-11-02', features=None, factoids=None, sidebar=None)
+        row = public.detail(card(data, labels, '<time itemprop="datePublished">сегодня</time>'), 'rent')
+        self.assertEqual(row['area_m2'], 75)
+        self.assertEqual(str(row['date_published']), '2026-11-02')
+        valid = '<time itemprop="datePublished" datetime="2026-11-12">сегодня</time>'
+        row = public.detail(card(data, fact('Общая площадь', '82,5 м²'), valid), 'rent')
+        self.assertEqual(row['area_m2'], 82.5)
+        self.assertEqual(str(row['date_published']), '2026-11-12')
+
+    def test_conflicting_offer_id_cannot_be_matched_by_url(self):
+        url = 'https://tomsk.cian.ru/rent/commercial/123/'
+        bad = offer(id=999, fullUrl=url, totalArea=999)
+        row = public.detail(card(bad, fact('Общая площадь', '75 м²')), 'rent')
+        self.assertIsNone(row.get('price'))
+        self.assertIsNone(row.get('floor'))
+        self.assertEqual(row['area_m2'], 75)
+
+    def test_live_redirect_cannot_substitute_another_valid_card(self):
+        from contextlib import nullcontext
+        args = SimpleNamespace(property_type='commercial', operation='rent', pages=1, limit=None)
+        target = 'https://tomsk.cian.ru/rent/commercial/999/'
+        wrong = card(offer(id=999), url=target)
+        listing = [('123', 'https://tomsk.cian.ru/rent/commercial/123/')]
+        with patch.object(public, 'open_browser', return_value=nullcontext((lambda *_: (wrong, target), None))), \
+                patch.object(public, '_live_cards', return_value=listing):
+            with self.assertRaisesRegex(SourceError, 'Вместо карточки 123'):
+                next(public.collect_public(args))
+
+    def test_archive_reads_each_file_once_with_order_and_limits_per_section(self):
+        with tempfile.TemporaryDirectory() as directory:
+            args = SimpleNamespace(cian_html_dir=directory, property_type='both', operation='both', limit=1)
+            for name, identifier, op, kind, category in (
+                    ('a', 1, 'rent', 'commercial', 'officeRent'),
+                    ('b', 2, 'sale', 'suburban', 'landSale'),
+                    ('c', 3, 'sale', 'commercial', 'officeSale'),
+                    ('d', 4, 'sale', 'commercial', 'officeSale'),
+                    ('e', 5, 'rent', 'commercial', 'commercialLandRent')):
+                url = f'https://tomsk.cian.ru/{op}/{kind}/{identifier}/'
+                body = card(offer(id=identifier, category=category, landArea=7), url=url)
+                Path(directory, name + '.html').write_text(body, encoding='utf-8')
+            with patch.object(Path, 'read_text', autospec=True, side_effect=Path.read_text) as read:
+                rows = list(public.collect_public(args))
+            self.assertEqual(read.call_count, 5)
+            self.assertEqual([row['external_id'] for row in rows], ['3', '1', '2', '5'])
+            self.assertEqual([row['object_view'] for row in rows], ['Коммерческая'] * 2 + ['Земля'] * 2)
+            self.assertTrue(all(row['archive_snapshot'] for row in rows))
+
+    def test_html_address_cannot_overwrite_structured_street_with_map_text(self):
+        address = ('<div data-name="AddressContainer">'
+                   '<a data-name="AddressItem">Томская область</a>, '
+                   '<a data-name="AddressItem">Томск</a>, '
+                   '<a data-name="AddressItem">р-н Советский</a>, '
+                   '<a data-name="AddressItem">ул. Мира</a>, '
+                   '<a data-name="AddressItem">12/1</a>'
+                   '<span data-name="MapAnchor">На карте</span></div>')
+        row = public.detail(card(offer(), extra=address), 'rent')
+        self.assertEqual(row['street'], 'Мира')
+        self.assertEqual(row['house_number'], '12/1')
+        self.assertNotIn('На карте', row['address_raw'])
+        row = public.detail(card(extra=address, facts=fact('Площадь', '75 м²')), 'rent')
+        self.assertEqual((row['street'], row['house_number']), ('Мира', '12/1'))
+
+    def test_fact_values_deduplicate_parking_but_preserve_other_types_and_counts(self):
+        data = {'features': [{'features': [{'label': 'Парковка',
+                'value': 'Подземная, 20 мест\nПодземная, 20 мест\nНаземная'}]}]}
+        facts = public._data_facts(data)
+        self.assertEqual(facts['парковка'], 'Подземная, 20 мест; Наземная')
+        record = {}
+        public._apply_facts(record, facts, 'commercial')
+        self.assertEqual(record['logistics'], 'парковка: Подземная, 20 мест; Наземная')
+        html = card(offer(), facts='<dt>Парковка</dt><dd><span>Наземная</span><span>Наземная</span></dd>')
+        self.assertEqual(public.detail(html, 'rent')['logistics'], 'парковка: Наземная')
+
+    def test_partial_html_facts_keep_other_structured_engineering(self):
+        row = public.detail(card(offer(building={'floorsCount': 2, 'heatingType': 'central',
+                                 'ventilationType': 'forced', 'conditioningType': 'no'}),
+                                 facts=fact('Отопление', 'Центральное')), 'rent')
+        self.assertEqual(row['engineering'], 'отопление: Центральное; Вентиляция: принудительная; Кондиционирование: нет')
+
+    def test_unknown_display_enum_does_not_clear_known_structured_value(self):
+        row = public.detail(card(offer(conditionType='office', inputType='separateFromStreet',
+                                 bargainTerms={'price': 100, 'currency': 'rub', 'vatType': 'included'}),
+                                 facts=fact('Состояние', 'Офисная отделка') + fact('Вход', 'Подробности у автора') +
+                                       fact('НДС', 'По договору')), 'rent')
+        self.assertEqual(row['finish_state'], 'Офисная отделка')
+        self.assertIs(row['has_separate_entrance'], True)
+        self.assertIs(row['has_nds'], True)
+
+    def test_vat_not_included_is_not_confused_with_included(self):
+        row = public.detail(card(offer(), facts=fact('Налог', 'НДС не включён')), 'rent')
+        self.assertIs(row['has_nds'], False)
+
+    def test_material_and_power_with_unit_in_label(self):
+        row = public.detail(card(offer(building={'materialType': 'brick'}), facts=fact('Мощность, кВт', '15')), 'rent')
+        self.assertEqual(row['wall_material'], 'Кирпич')
+        self.assertEqual(row['power_kw'], 15)
+
+    def test_labeled_description_keeps_decimal_and_separate_sentences(self):
+        row = {}
+        row['description'] = 'Высота потолков: 3.5 м. Выделенная мощность: 15 кВт; Охрана: Нет'
+        public.description_fields(row, 'commercial')
+        self.assertEqual(row['ceiling_height_m'], 3.5)
+        self.assertEqual(row['power_kw'], 15)
+        self.assertIs(row['has_security'], False)
+
+    def test_photos_use_current_offer_originals_and_limit_ten(self):
+        photos = [dict(fullUrl=f'https://images.cdn-cian.ru/{i}.jpg', thumbnailUrl='https://images.cdn-cian.ru/thumb.jpg')
+                  for i in range(12)]
+        row = public.detail(card(offer(photos=[photos[0]] + photos)), 'rent')
+        self.assertEqual(row['cian_photo_urls'], [p['fullUrl'] for p in photos[:10]])
+        self.assertEqual(public.detail(card(offer(photos=None)), 'rent')['cian_photo_urls'], [])
+
     def test_structured_card_preserves_price_address_and_building(self):
         row = public.detail(card(offer()), 'rent')
         expected = dict(external_id='123', source='Циан', floor=2, floors_total=5,
                         building_year=2001, area_m2=75, price=45000, price_per_m2=600,
-                        rent_period='month', settlement='Томск', street='Мира',
+                        rent_period='month', settlement='г.Томск', street='Мира',
                         house_number='12/1', latitude=56.5, longitude=84.9)
         for key, value in expected.items():
             self.assertEqual(row[key], value, key)
@@ -54,7 +168,7 @@ class CianTests(unittest.TestCase):
         row = public.detail(card(offer(), facts, '<div data-name="Description">Без изменения текста.</div>'), 'rent')
         expected = dict(ceiling_height_m=3.2, power_kw=15, floor_load_t_m2=2,
                         has_security=False, has_separate_entrance=True, has_nds=False,
-                        wall_material='Кирпич', finish_state='в хорошем состоянии',
+                        wall_material='Кирпич', finish_state='Косметический ремонт',
                         monthly_income=50000, cadastral_number='70:21:010002:123')
         for key, value in expected.items():
             self.assertEqual(row[key], value, key)

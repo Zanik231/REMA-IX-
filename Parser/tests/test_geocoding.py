@@ -15,6 +15,7 @@ from rema_parser.settings import PROJECT_ROOT
 
 def payload(**changes):
     result = {'lat': 56.5, 'lon': 84.9, 'country_code': 'ru',
+              'state': 'Томская область', 'city': 'Томск', 'street': 'улица Тимакова',
               'result_type': 'building', 'housenumber': '31/1',
               'rank': {'confidence': 1, 'confidence_building_level': 1}}
     result.update(changes)
@@ -22,6 +23,14 @@ def payload(**changes):
 
 
 class GeocodingTests(unittest.TestCase):
+    def test_confident_house_in_different_locality_is_rejected(self):
+        expected = ('Томская область', 'г.Томск', 'Тимакова')
+        for change in ({'city': 'Северск'}, {'state': 'Омская область'}, {'street': 'Мира'},
+                       {'iso3166_2': 'RU-OMS'}, {'city': None}):
+            self.assertEqual(classify(payload(**change), '31/1', expected=expected), ('review', None))
+        self.assertEqual(classify(payload(iso3166_2='RU-TOM', state='TO'), '31/1',
+                                  expected=expected)[0], 'confirmed')
+
     def test_confident_building_matches_house(self):
         self.assertEqual(classify(payload(), '31 / 1'), ('confirmed', (56.5, 84.9)))
 
@@ -86,7 +95,8 @@ class GeocodingTests(unittest.TestCase):
     def run_geocoding(self, *, cached=False, changed=False):
         conn = MagicMock()
         cur = conn.cursor.return_value.__enter__.return_value
-        candidate = (42, '31/1', None, None, 'Россия, Томск, Тимакова, 31/1', None, None)
+        candidate = (42, '31/1', None, None, 'Россия, Томск, Тимакова, 31/1', None, None,
+                     'Томская область', 'г.Томск', 'Тимакова')
         current = list(candidate)
         if changed:
             current[2] = 55  # Другой процесс сохранил точку во время HTTP-запроса.

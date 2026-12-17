@@ -1,6 +1,7 @@
 @echo off
 rem Internal helper: caller uses SETLOCAL; working directory becomes project root.
-cd /d "%~dp0.."
+if /i not "%~1"=="--service" cd /d "%~dp0.."
+if not exist "config\rema_config.bat" if not exist "config\rema_config.example.bat" exit /b 1
 if exist "config\rema_config.bat" (call "config\rema_config.bat") else (call "config\rema_config.example.bat")
 if not defined PY if exist ".venv\Scripts\python.exe" set "PY=%CD%\.venv\Scripts\python.exe"
 if not defined PY set "PY=python"

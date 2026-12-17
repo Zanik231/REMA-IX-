@@ -7,9 +7,10 @@ import json
 from pathlib import Path
 import uuid
 
-from .export import EXPORT_FIELDS, export_rows, export_xlsx_sheets
+from .export import EXPORT_FIELDS, exclude_unverified_ruble, export_rows, export_xlsx_sheets
 from .records import TOMSK_TIMEZONE
 from .settings import DB_CONFIG, PROJECT_ROOT
+from .property_types import normalize_object_type
 
 
 LISTING_LABELS_RU = {
@@ -36,6 +37,8 @@ LISTING_LABELS_RU = {
     'address.longitude': 'Долгота',
     'price_history.date_recording': 'Дата записи цены',
     'price_history.price_amount': 'Цена',
+    'current_listing_prices.price_status': 'Статус цены',
+    'current_listing_prices.auction_start_price': 'Начальная цена торгов, ₽',
     'price_history.price_basis': 'Основа цены',
     'price_history.rent_period': 'Период оплаты аренды',
     'price_history.source_price_per_m2': 'Цена за м² с сайта, ₽',
@@ -43,6 +46,8 @@ LISTING_LABELS_RU = {
     'wall_material.name': 'Материал стен',
     'spec_building.total_floors': 'Этажность здания',
     'spec_market_deal.renovation_state': 'Состояние отделки',
+    'spec_market_deal.renovation_state_raw': 'Отделка — исходное значение',
+    'spec_market_deal.has_nds': 'НДС включён в цену',
     'object_view.name': 'Вид недвижимости',
 }
 
@@ -72,7 +77,7 @@ JOINS = (
     ('spec_market_deal', 'spec_market_deal.id_supply=market_supply.id_supply', 'id_market_deal'),
     ('deal_types', 'deal_types.id_deal_type=spec_market_deal.id_deal_type', None),
     ('renovation_types', 'renovation_types.id_renovation=spec_market_deal.id_renovation', None),
-    ('price_history', 'price_history.id_supply=market_supply.id_supply', 'date_recording DESC, id_history DESC'),
+    ('price_history', 'price_history.id_supply=market_supply.id_supply', 'date_recording DESC NULLS LAST, id_history DESC'),
     ('spec_land', 'spec_land.id_profile=object_profile.id_profile', 'id_land'),
     ('land_vri_types', 'land_vri_types.id_vri=spec_land.id_vri', None),
 )
@@ -103,6 +108,8 @@ def _read_table(cursor, query):
 def _read_objects(cursor, schema, columns):
     from psycopg2 import sql
 
+    cursor.execute("SELECT to_regclass(format('%%I.current_listing_prices', %s::text)) IS NOT NULL", (schema,))
+    reviewed = cursor.fetchone()[0]
     source_rate_types = {'source_price_per_m2': sql.SQL('numeric'),
                          'source_price_per_m2_rent_period': sql.SQL('text')}
     fields = sql.SQL(', ').join(
@@ -114,11 +121,17 @@ def _read_objects(cursor, schema, columns):
                                       sql.Identifier(table + '.' + column)))
         for table, column in columns)
     joins = []
+    if reviewed:
+        fields += sql.SQL(', price_history.price_status AS "current_listing_prices.price_status", '
+                          'price_history.auction_start_price AS "current_listing_prices.auction_start_price"')
     selected_tables = {table for table, _ in columns}
     for table, condition, order in JOINS:
         if table not in selected_tables:
             continue
-        if order:
+        if reviewed and table == 'price_history':
+            joins.append(sql.SQL('LEFT JOIN {}.current_listing_prices AS price_history ON {}').format(
+                sql.Identifier(schema), sql.SQL(condition)))
+        elif order:
             joins.append(sql.SQL('LEFT JOIN LATERAL (SELECT * FROM {}.{} WHERE {} '
                                  'ORDER BY {} LIMIT 1) AS {} ON TRUE').format(
                 sql.Identifier(schema), sql.Identifier(table), sql.SQL(condition),
@@ -126,9 +139,13 @@ def _read_objects(cursor, schema, columns):
         else:
             joins.append(sql.SQL('LEFT JOIN {}.{} ON {}').format(
                 sql.Identifier(schema), sql.Identifier(table), sql.SQL(condition)))
-    return _read_table(cursor, sql.SQL('SELECT {} FROM {}.market_supply {} '
+    result = _read_table(cursor, sql.SQL('SELECT {} FROM {}.market_supply {} '
                                       'ORDER BY market_supply.id_supply').format(
         fields, sql.Identifier(schema), sql.SQL(' ').join(joins)))
+    if not reviewed:
+        for row in result['rows']:
+            exclude_unverified_ruble(row)
+    return result
 
 
 def read_listings(config, schema='public'):
@@ -138,17 +155,20 @@ def read_listings(config, schema='public'):
     try:
         conn.set_session(readonly=True)
         with conn.cursor() as cur:
+            cur.execute("SET LOCAL TIME ZONE 'Asia/Tomsk'")
             columns = [tuple(field.split('.', 1)) for field in EXPORT_FIELDS]
             rows = _read_objects(cur, schema, columns)['rows']
         for row in rows:
             for field in ('region.name', 'district_or_okrug.name', 'settlement.name'):
                 if row[field] == 'Не указан':
                     row[field] = None
+            row['object_type.name'] = normalize_object_type(row['object_type.name'], row.get('object_view.name'))
             if row['object_type.name'] == 'Не указано':
                 row['object_type.name'] = None
             for field in ('object_profile.total_area', 'price_history.price_amount',
+                          'current_listing_prices.auction_start_price',
                           'price_history.source_price_per_m2', 'address.latitude', 'address.longitude'):
-                if row[field] is not None:
+                if row.get(field) is not None:
                     number = Decimal(row[field])
                     if number.is_finite():
                         row[field] = float(number)
@@ -217,15 +237,11 @@ def write_snapshot(snapshot, output=None):
             writer = csv.DictWriter(stream, fieldnames=table['columns'], delimiter=';')
             writer.writeheader()
             writer.writerows(table['rows'])
-    excel_sheets = []
-    for name, table in sheets:
-        rows = [{key: str(value) if value is not None and
-                 (key.split('.')[-1].startswith('id_') or key.split('.')[-1] == 'phone' or
-                  (isinstance(value, int) and len(str(abs(value))) > 15)) else value
-                 for key, value in row.items()} for row in table['rows']]
-        excel_sheets.append((name, table['columns'], rows))
+    excel_sheets = [(name, table['columns'], table['rows']) for name, table in sheets]
+    text_columns = {key for _, columns, _ in excel_sheets for key in columns
+                    if key.split('.')[-1].startswith('id_') or key.split('.')[-1] == 'phone'}
     try:
-        export_xlsx_sheets(excel_sheets, output / 'database.xlsx')
+        export_xlsx_sheets(excel_sheets, output / 'database.xlsx', text_columns=text_columns)
         manifest['xlsx'] = 'database.xlsx'
     except ValueError as error:
         # Все данные остаются в CSV/JSON даже за пределами возможностей Excel.
@@ -259,11 +275,19 @@ def main():
     try:
         if args.listings or args.listings_ru:
             rows = read_listings(config, args.schema)
+            fields = list(rows[0]) if rows else EXPORT_FIELDS
             if args.listings_ru:
+                statuses = {'listed': 'Указана', 'confirmed': 'Подтверждена', 'missing': 'Не указана',
+                            'auction_start': 'Торги', 'unverified': 'Требует уточнения',
+                            'on_request': 'По запросу', 'negotiable': 'Договорная'}
+                key = 'current_listing_prices.price_status'
+                for row in rows:
+                    if key in row:
+                        row[key] = statuses.get(row[key], row[key])
                 export_rows(rows, args.output or 'postgresql_listings_ru/listings_ru',
-                            labels=LISTING_LABELS_RU)
+                            labels=LISTING_LABELS_RU, fields=fields)
             else:
-                export_rows(rows, args.output or 'postgresql_listings/listings')
+                export_rows(rows, args.output or 'postgresql_listings/listings', fields=fields)
             return 0
         snapshot = read_snapshot(config, args.schema)
         output = write_snapshot(snapshot, args.output)

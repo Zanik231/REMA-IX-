@@ -1,2 +1,4 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+Parser/stamp_cian_screenshots.bat text eol=crlf
+Parser/backfill_nds.bat text eol=crlf

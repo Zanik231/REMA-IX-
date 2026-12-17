@@ -14,6 +14,25 @@ from rema_parser.settings import PROJECT_ROOT
 
 
 class SnapshotFileTests(unittest.TestCase):
+    def test_streamed_sheet_preserves_layout_identifiers_and_valid_xml(self):
+        from rema_parser.export import export_xlsx_sheets
+        fields = ["id", "amount", "title", "large"]
+        rows = [{"id": 123, "amount": 12.5, "title": "A\x0b & <B>\n", "large": 12345678901234567}]
+        sheets = [("Пустой", fields, []), ("Данные", fields, rows)]
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "check.xlsx"
+            export_xlsx_sheets(iter(sheets), path, table_layout=True, text_columns={"id"})
+            with zipfile.ZipFile(path) as archive:
+                first, second = [ElementTree.fromstring(archive.read(f"xl/worksheets/sheet{i}.xml")) for i in (1, 2)]
+        self.assertEqual(first.find("{*}autoFilter").get("ref"), "A1:D1")
+        self.assertEqual(second.find("{*}autoFilter").get("ref"), "A1:D2")
+        self.assertEqual(second.find(".//{*}pane").get("state"), "frozen")
+        cells = second.findall("{*}sheetData/{*}row")[1].findall("{*}c")
+        self.assertEqual([cell.get("t") for cell in cells], ["inlineStr", None, "inlineStr", "inlineStr"])
+        self.assertEqual(["".join(cell.itertext()) for cell in cells],
+                         ["123", "12.5", "A\ufffd & <B>\n", "12345678901234567"])
+        self.assertIn("\x0b", rows[0]["title"])
+
     def snapshot(self):
         table = {'columns': ['id_supply', 'title', 'amount', 'missing'],
                  'rows': [{'id_supply': 12345678901234567, 'title': '=1+1',
@@ -78,7 +97,7 @@ class DatabaseExportTests(unittest.TestCase):
             rec.update(check_status=parsing.STATUS_FOUND, area_raw=100, area_unit_raw='м2',
                        object_type_raw='Офис', price=1000, price_basis='total', rent_period=None,
                        street='Мира', house_number='19/1', description='Исходное описание',
-                       latitude=56.5, longitude=84.9,
+                       latitude=56.5, longitude=84.9, date_published='2026-12-01',
                        engineering='телефон, интернет', object_form='building', has_security=True)
             rec = parsing.finalize(rec)
             writer.save(rec)
@@ -110,6 +129,7 @@ class DatabaseExportTests(unittest.TestCase):
             self.assertEqual(len(listings), 1)
             self.assertEqual(list(listings[0]), EXPORT_FIELDS)
             self.assertEqual(listings[0]['price_history.price_amount'], 2000)
+            self.assertEqual(listings[0]['market_supply.date_publication'], '2026-12-01T00:00:00+07:00')
             self.assertEqual(listings[0]['price_history.source_price_per_m2'], 19.5)
             self.assertEqual(listings[0]['address.house_number'], '19/1')
             self.assertEqual(listings[0]['address.latitude'], 56.5)

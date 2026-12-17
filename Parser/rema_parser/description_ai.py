@@ -12,8 +12,12 @@ from urllib.parse import urlsplit
 
 import requests
 
-from .records import VIEW_LAND, to_float
+from .materials import wall_material
+from .quality import land_use, load_evidence, year_evidence, normalize_fields
+from .standards import compatible_floors, deal_name, room_name
+from .records import VIEW_LAND, publication_timestamp, to_float
 from .renovation import RENOVATION_STATES
+from .property_types import normalize_object_type
 
 
 FIELDS = {
@@ -33,7 +37,7 @@ FIELDS = {
                  "Если мощность дробная, например 15,5 кВт, пропусти поле. Не округляй."),
     "floors_total": ("integer", 1, 2_147_483_647,
                      "Всего этажей в здании: «2х этажное здание» = 2."),
-    "building_year": ("integer", 1000, 9999, "Год постройки здания. Даты ремонта, сделки и аренды исключи."),
+    "building_year": ("integer", 1000, date.today().year + 10, "Год постройки здания. Даты ремонта, сделки и аренды исключи."),
     "engineering": ("string", None, 300, "Дословный фрагмент о наличии коммуникаций: отопление, "
                     "вода, канализация, вентиляция, электричество."),
     "logistics": ("quotes", None, 300, "Список отдельных дословных цитат о парковке, подъезде, воротах или разгрузке "
@@ -46,8 +50,10 @@ FIELDS = {
     "exposure_months": ("number", 0, 999.9, "Явно указанный срок размещения объявления в месяцах."),
     "operation_kind": ("enum", None, ("sale", "rent"), "Предлагаемая операция: продажа sale или аренда rent."),
     "area_m2": ("number", 0.01, 9_999_999_999.99, "Общая площадь предлагаемого объекта в м², без площади участка."),
-    "object_type": ("enum", None, ("Офис", "Склад", "Производство", "Торговое", "Нежилое"),
-                    "Фактический тип объекта. Не используй предполагаемые варианты использования."),
+    "object_type": ("enum", None, ("Офис", "Склад", "Производство", "Торговля", "Нежилое"),
+                    "Фактический тип объекта. Бытовые услуги и залы = Нежилое; "
+                    "автосервис, гараж и база = Производство; общепит = Торговля. "
+                    "Не используй предполагаемые варианты использования."),
     "object_form": ("enum", None, ("building", "premises"),
                     "Продают или сдают целое здание building либо помещение/часть здания premises."),
     "cadastral_number": ("cadastre", None, 50, "Кадастровый номер именно предлагаемого объекта."),
@@ -99,7 +105,13 @@ LAND_FIELDS = {
     "land_vri": "id_vri", "land_fenced": "is_fenced", "land_road_access": "road_access",
     "land_communications": "communication_package", "land_relief": "relief_shape",
 }
-ADDRESS_FIELDS = ("region", "district_or_okrug", "settlement", "microdistrict_or_zone", "street", "house_number")
+SOURCE_LOCATION_FIELDS = frozenset({
+    "region", "district_or_okrug", "settlement", "microdistrict_or_zone",
+    "street", "house_number", "latitude", "longitude",
+})
+# НДС уже проверен по всей карточке. Один фрагмент описания не разрешает
+# конфликт условий цены и не отличает цену продажи от платежа арендатора.
+SOURCE_ONLY_FIELDS = SOURCE_LOCATION_FIELDS | {"has_nds"}
 SELLER_FIELDS = ("seller_type", "seller_name", "seller_phone")
 CEILING_PARTS = ("цокол", "подвал", "антресол", "этаж", "крыл", "секци")
 OFFER_WORDS = ("продам", "прода", "сдам", "сда", "аренда", "предлага")
@@ -154,7 +166,8 @@ def is_blank(value):
 
 
 def missing_fields(values):
-    return [field for field in FIELDS if is_blank(values.get(field))
+    return [field for field in FIELDS if field not in SOURCE_ONLY_FIELDS and is_blank(values.get(field))
+            and not (values.get("source") == "Циан" and field in ("finish_state", "finish_type"))
             and (field != "seller_phone" or values.get("has_seller_phone_column", True))
             and (field != "rent_period" or values.get("operation_kind") != "sale")
             and (field not in LAND_FIELDS or values.get("object_view") == VIEW_LAND)]
@@ -452,6 +465,21 @@ def _ceiling_applies_to_object(quote, fragments):
     return True
 
 
+def checked_fact(field, value, quote):
+    """Повторно проверяем единицы и при чтении ранее сохранённых ответов модели."""
+    if value is None:
+        return None
+    if field == "land_vri":
+        return land_use(value, from_text=True)
+    if field == "power_kw" and value not in _power_amounts(_normalized(quote)):
+        return None
+    if field == "floor_load_t_m2" and not load_evidence(value, quote):
+        return None
+    if field == "building_year" and not year_evidence(value, quote):
+        return None
+    return normalize_fields({field: value})[field]
+
+
 def _read_facts(payload, fragments, fields, *, debug=False, evidence=None):
     if not isinstance(payload, dict) or payload.get("done") is False:
         raise ValueError("Ollama вернула незавершённый или некорректный ответ")
@@ -478,6 +506,8 @@ def _read_facts(payload, fragments, fields, *, debug=False, evidence=None):
 
     result = {}
     for field in fields:
+        if field in SOURCE_ONLY_FIELDS:
+            continue
         item = output.get(field)
         if item is None and field != "rooms":
             _debug(debug, f"{field}: модель пропустила поле.")
@@ -503,8 +533,9 @@ def _read_facts(payload, fragments, fields, *, debug=False, evidence=None):
                 continue
             normalized_quote = _normalized(quote)
             value = _validated_value(kind, minimum, maximum, item["v"], normalized_quote)
-            if field == "power_kw" and value is not None and value not in _power_amounts(normalized_quote):
-                value = None
+            if field == "wall_material":
+                value = wall_material(value, strict=True)
+            value = checked_fact(field, value, quote)
             if field == "ceiling_height_m" and value is not None and not _ceiling_applies_to_object(quote, fragments):
                 value = None
             quotes = [quote]
@@ -634,7 +665,8 @@ def extract_with_recheck(session, url, model, description, fields, timeout, *,
 
 def _current_fields(cur, id_supply, queued_fields, options):
     query = """
-        SELECT s.id_supply, s.external_obj_id, s.date_first, p.id_profile, t.id_view, v.name AS object_view,
+        SELECT s.id_supply, s.external_obj_id, s.date_first, src.name AS source,
+               p.id_profile, t.id_view, v.name AS object_view,
                b.id_building, d.id_market_deal, ph.id_history, l.id_land,
                s.title, s.date_publication AS date_published, s.operation_kind, s.exposure_months,
                s.floor_number AS floor, p.ceiling_height AS ceiling_height_m,
@@ -656,6 +688,7 @@ def _current_fields(cur, id_supply, queued_fields, options):
                EXISTS (SELECT 1 FROM object_rooms o WHERE o.id_profile=p.id_profile
                        AND o.floor_number IS NULL) AS missing_room_floor
         FROM market_supply s
+        LEFT JOIN source_platform src ON src.id_source=s.id_source
         JOIN object_profile p USING (id_profile)
         JOIN object_type t ON t.id_type=p.id_type
         JOIN object_view v ON v.id_view=t.id_view
@@ -673,7 +706,7 @@ def _current_fields(cur, id_supply, queued_fields, options):
         LEFT JOIN deal_types dt ON dt.id_deal_type=d.id_deal_type
         LEFT JOIN renovation_types rt ON rt.id_renovation=d.id_renovation
         LEFT JOIN LATERAL (SELECT * FROM price_history WHERE id_supply=s.id_supply
-                          ORDER BY date_recording DESC, id_history DESC LIMIT 1) ph ON true
+                          ORDER BY date_recording DESC NULLS LAST, id_history DESC LIMIT 1) ph ON true
         LEFT JOIN LATERAL (SELECT * FROM spec_land WHERE id_profile=p.id_profile AND v.name=%s
                           ORDER BY id_land LIMIT 1) l ON true
         LEFT JOIN land_vri_types vri ON vri.id_vri=l.id_vri
@@ -702,7 +735,7 @@ DIRECT_FIELDS = {
                                       "floors_total": "total_floors", "engineering": "engineering_infrastructure",
                                       "has_security": "is_has_security", "floor_load_t_m2": "floor_load",
                                       "logistics": "logistics_markers"}),
-    "spec_market_deal": ("id_market_deal", {"finish_state": "renovation_state", "has_nds": "has_nds",
+    "spec_market_deal": ("id_market_deal", {"finish_state": "renovation_state",
                                             "is_gab": "is_gab", "monthly_income": "monthly_income",
                                             "encumbrances": "encumbrances_legal"}),
 }
@@ -722,6 +755,13 @@ def _apply(cur, id_supply, values, queued_fields, options):
         "WHERE s.id_supply=%s FOR NO KEY UPDATE OF p", (id_supply,))
     current = _current_fields(cur, id_supply, queued_fields, options)
     values = {field: values[field] for field in missing_fields(current) if field in values}
+    compatible_floors(values, current)
+    if "deal_type" in values and not deal_name(values["deal_type"], current.get("operation_kind")):
+        values.pop("deal_type")
+    if "wall_material" in values:
+        material = wall_material(values.pop("wall_material"), strict=True)
+        if material:
+            values["wall_material"] = material
     references = ListingReferences(cur, options)
     if current["id_building"] is None and values.keys() & (DIRECT_FIELDS["spec_building"][1].keys()
                                                           | {"wall_material"}):
@@ -739,31 +779,28 @@ def _apply(cur, id_supply, values, queued_fields, options):
         if current[id_column] is None:
             continue
         for field in values.keys() & columns.keys():
+            value = publication_timestamp(values[field]) if field == "date_published" else values[field]
             cur.execute(f"UPDATE {table} SET {columns[field]}=%s WHERE {id_column}=%s",
-                        (values[field], current[id_column]))
+                        (value, current[id_column]))
             applied[field] = values[field]
     for field in values.keys() & LOOKUP_FIELDS.keys():
         table, id_column, lookup, target_column = LOOKUP_FIELDS[field]
         if current[id_column] is None:
             continue
         extra = {"id_view": current["id_view"]} if field == "object_type" else None
+        if field == "object_type":
+            values[field] = normalize_object_type(values[field])
         value_id = references._lookup(lookup, target_column, values[field], extra)
         cur.execute(f"UPDATE {table} SET {target_column}=%s WHERE {id_column}=%s",
                     (value_id, current[id_column]))
         applied[field] = values[field]
 
-    for fields, resolve, table, column, id_column in (
-        (set(ADDRESS_FIELDS) | {"latitude", "longitude"},
-         lambda record: references._address(record), "object_profile", "id_address", "id_profile"),
-        (SELLER_FIELDS, lambda record: references._seller(*(record[field] for field in SELLER_FIELDS)),
-         "market_supply", "id_seller", "id_supply"),
-    ):
-        additions = {field: values[field] for field in fields if field in values}
-        if additions:
-            value_id = resolve({**current, **additions})
-            cur.execute(f"UPDATE {table} SET {column}=%s WHERE {id_column}=%s",
-                        (value_id, current[id_column]))
-            applied.update(additions)
+    seller = {field: values[field] for field in SELLER_FIELDS if field in values}
+    if seller:
+        merged = {**current, **seller}
+        seller_id = references._seller(*(merged[field] for field in SELLER_FIELDS))
+        cur.execute("UPDATE market_supply SET id_seller=%s WHERE id_supply=%s", (seller_id, id_supply))
+        applied.update(seller)
     applied.update(_apply_price(cur, current, values))
     applied.update(_apply_land_and_rooms(cur, references, current, values, options))
     return applied
@@ -813,6 +850,12 @@ def _apply_land_and_rooms(cur, references, current, values, options):
     if "rooms" in values:
         rooms = []
         for room in values["rooms"]:
+            name = room_name(room["name"])
+            if not name:
+                continue
+            room = dict(room, name=name)
+            if current.get("area_m2") and Decimal(str(room["area"])) > Decimal(str(current["area_m2"])):
+                continue
             floor = room["floor"] if room["floor"] is not None else values.get("floor", current["floor"])
             if floor is None and options["floor_number"]:
                 floor = 1
@@ -871,6 +914,13 @@ def process_queue(config, limit=None, *, debug=False, collection_done=None, inte
     completed = filled = failed = 0
     _debug(debug, f"Модель: {model}. Таймаут ответа: {timeout:g} с. Подключение к PostgreSQL.")
     with closing(psycopg2.connect(**config)) as conn, ollama_session(url) as session:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_try_advisory_lock(hashtext(current_schema()), hashtext('rema.description_ai'))")
+            acquired = cur.fetchone()[0]
+        conn.commit()
+        if not acquired:
+            print("[Qwen] Другой обработчик уже работает с этой очередью. Повторный не запущен; сбор площадок продолжается.", flush=True)
+            return 0
         ensure_address_coordinates(conn)
         ensure_source_price_columns(conn)
         ensure_queue(conn)
@@ -912,6 +962,7 @@ def process_queue(config, limit=None, *, debug=False, collection_done=None, inte
                     fields = [field for field in fields if field in queued_fields]
                 _debug(debug, f"{listing}: запрос к Ollama. "
                        f"Описание: {len(description)} символов. Поля: {', '.join(fields)}.")
+                print(f"[Qwen] {listing}: обработка моделью {model}; таймаут запроса {timeout:g} с.", flush=True)
                 try:
                     values, recheck_error = extract_with_recheck(
                         session, url, model, description, fields, timeout, debug=debug)
@@ -925,7 +976,7 @@ def process_queue(config, limit=None, *, debug=False, collection_done=None, inte
                     print(f"[Qwen] {listing} осталось в очереди: {error}", flush=True)
                     _debug(debug, "Следующая попытка доступна через минуту.")
                     failed += 1
-                    if isinstance(error, requests.RequestException):
+                    if isinstance(error, requests.RequestException) or (collection_done is not None and collection_done.is_set()):
                         break
                     continue
 
@@ -939,6 +990,7 @@ def process_queue(config, limit=None, *, debug=False, collection_done=None, inte
                     (model, queued_fields, Json(applied), id_supply))
                 completed += 1
                 filled += len(applied)
+            print(f"[Qwen] {listing}: завершено. Всего обработано {completed}, заполнено полей {filled}.", flush=True)
             if debug:
                 logged = {field: "заполнено" if field in ("seller_name", "seller_phone") else value
                           for field, value in applied.items()}
@@ -948,5 +1000,9 @@ def process_queue(config, limit=None, *, debug=False, collection_done=None, inte
             if skipped:
                 _debug(debug, "Поля, для которых не было пустого значения в БД: " +
                        ", ".join(sorted(skipped)) + ".")
+            if collection_done is not None and collection_done.is_set():
+                print("[Qwen] Сбор площадок завершён. Остальная очередь сохранена; "
+                      "для отдельной обработки запустите rema.bat --ai-only --ai-debug.", flush=True)
+                break
     print(f"[Qwen] Обработано объявлений: {completed}. Заполнено полей: {filled}. Ошибок: {failed}.")
     return 5 if failed else 0

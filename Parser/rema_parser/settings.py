@@ -2,7 +2,9 @@
 import os
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+CODE_ROOT = Path(__file__).resolve().parent.parent
+# В службе конфигурация, профили и внутренние журналы остаются рядом с WinSW.
+PROJECT_ROOT = Path(os.environ["REMA_SERVICE_ROOT"]) if os.getenv("REMA_SERVICE_ROOT") else CODE_ROOT
 DB_CONFIG = {
     "host": os.getenv("REMA_DB_HOST", "localhost"),
     "database": os.getenv("REMA_DB_NAME", "land_plots_db"),

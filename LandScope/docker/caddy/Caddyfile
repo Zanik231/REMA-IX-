@@ -1,0 +1,59 @@
+{$SITE_ADDRESS:-localhost} {
+encode zstd gzip
+
+header {
+X-Content-Type-Options "nosniff"
+X-Frame-Options "DENY"
+Referrer-Policy "strict-origin-when-cross-origin"
+Permissions-Policy "geolocation=(), microphone=(), camera=()"
+-Server
+}
+
+handle /api/* {
+reverse_proxy backend:8000 {
+header_up Host {host}
+header_up X-Forwarded-Proto {scheme}
+header_up X-Forwarded-For {remote_host}
+header_up X-Real-IP {remote_host}
+}
+}
+
+handle /media/* {
+reverse_proxy backend:8000 {
+header_up Host {host}
+header_up X-Forwarded-Proto {scheme}
+header_up X-Forwarded-For {remote_host}
+header_up X-Real-IP {remote_host}
+}
+}
+
+handle {$ADMIN_UI_PATH:/ops-7f3a9c}* {
+reverse_proxy backend:8000 {
+header_up Host {host}
+header_up X-Forwarded-Proto {scheme}
+header_up X-Forwarded-For {remote_host}
+}
+}
+
+handle /docs* {
+reverse_proxy backend:8000 {
+header_up Host {host}
+header_up X-Forwarded-Proto {scheme}
+header_up X-Forwarded-For {remote_host}
+}
+}
+
+handle /openapi.json {
+reverse_proxy backend:8000 {
+header_up Host {host}
+header_up X-Forwarded-Proto {scheme}
+header_up X-Forwarded-For {remote_host}
+}
+}
+
+handle {
+root * /srv/frontend
+try_files {path} {path}/ {path}/index.html
+file_server
+}
+}

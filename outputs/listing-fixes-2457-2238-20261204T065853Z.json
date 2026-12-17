@@ -1,0 +1,53 @@
+{
+  "before": {
+    "profiles": [
+      {
+        "id_supply": 2238,
+        "id_profile": 2238,
+        "total_area": "229.00"
+      },
+      {
+        "id_supply": 2457,
+        "id_profile": 2457,
+        "total_area": "1.00"
+      }
+    ],
+    "history": [
+      {
+        "id_history": 4223,
+        "id_supply": 2238,
+        "date_recording": "2026-11-29 19:35:09.905563+07:00",
+        "price_basis": "total",
+        "rent_period": null,
+        "price_amount": "3435000000.00",
+        "source_price_per_m2": "15000000.00",
+        "source_price_per_m2_rent_period": null
+      },
+      {
+        "id_history": 4442,
+        "id_supply": 2457,
+        "date_recording": "2026-11-29 19:52:24.072817+07:00",
+        "price_basis": "total",
+        "rent_period": null,
+        "price_amount": "45000000.00",
+        "source_price_per_m2": "45000000.00",
+        "source_price_per_m2_rent_period": null
+      }
+    ]
+  },
+  "status": "committed_and_verified",
+  "after": [
+    {
+      "id_supply": 2238,
+      "total_area": "229.00",
+      "price_amount": "34350000.00",
+      "source_price_per_m2": "150000.00"
+    },
+    {
+      "id_supply": 2457,
+      "total_area": "3000.00",
+      "price_amount": "45000000.00",
+      "source_price_per_m2": "15000.00"
+    }
+  ]
+}

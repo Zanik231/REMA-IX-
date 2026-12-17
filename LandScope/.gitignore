@@ -1,0 +1,26 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Local data and media
+backend/local-data/
+media/
+pgdata/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyc
+*.pyo
+.pytest_cache/
+.venv/
+
+# Exports / dumps
+*.xlsx
+*.csv
+*.dump
+
+# OS / editor noise
+.DS_Store
+Thumbs.db

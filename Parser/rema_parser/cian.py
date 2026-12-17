@@ -3,7 +3,7 @@ import json
 import os
 import time
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
 import requests
 
@@ -19,8 +19,9 @@ SOURCE_NAME = "Циан"
 SEARCH_URL = "https://api.cian.ru/lk-specialist/v1/search-offers/"
 PAGE_MARKER = '"$page"'
 OBJECT_TYPES = {
+    "commercialLand": "Коммерческий участок", "land": "Земельный участок",
     "office": "Офис", "warehouse": "Склад", "industry": "Производство",
-    "shoppingArea": "Торговое", "freeAppointment": "Нежилое",
+    "shoppingArea": "Торговля", "freeAppointment": "Нежилое",
     "building": "Здание", "business": "Готовый бизнес", "freeAppointmentObject": "Нежилое",
 }
 
@@ -98,22 +99,26 @@ def _price(terms):
         price = to_float(terms.get("price"))
     if price is None or price < 0:
         return {}
-    period = terms.get("period") or terms.get("rentPeriod") or terms.get("paymentPeriod")
+    period = sanitize_text(terms.get("period") or terms.get("rentPeriod") or terms.get("paymentPeriod"))
     period = {"monthly": "month", "annual": "year", "yearly": "year"}.get(period, period)
     return {"price": price, "price_basis": basis,
             "rent_period": period if period in ("month", "year") else None}
 
 
-def _record(item, operation, *, kind="commercial"):
-    item = _json_object(item)
-    offer = _json_object(item.get("offer")) or item
-    href = offer.get("fullUrl") or offer.get("url")
+def _vat_fields(offer, facts):
+    terms = _json_object(offer.get("bargainTerms"))
+    return ([(key, facts[key]) for key in ("ндс", "налог", "налогообложение") if key in facts]
+            + [("vatType", terms.get("vatType")), ("vatIncluded", terms.get("vatIncluded"))])
+
+
+def _base_record(offer, operation, kind, *, url=None):
+    """Общие данные JSON. Проверяем адрес и нормализуем после добавления всех полей карточки."""
+    from .cian_public import _structured, _url
+
+    href = url or offer.get("fullUrl") or offer.get("url")
     if not isinstance(href, str) or not href:
         raise SourceError("В объявлении Циан отсутствует ссылка.")
-    parts = urlsplit(urljoin("https://www.cian.ru/", href))
-    if parts.scheme != "https" or not (parts.hostname == "cian.ru" or
-                                         (parts.hostname or "").endswith(".cian.ru")):
-        raise SourceError("В объявлении Циан указана ссылка на другой сайт.")
+    parts = urlsplit(_url(href, "https://www.cian.ru/"))
     path = parts.path.strip("/").split("/")
     if len(path) != 3 or path[0] != operation:
         return None
@@ -126,6 +131,9 @@ def _record(item, operation, *, kind="commercial"):
     external_id = path[-1]
     if not external_id.isascii() or not external_id.isdecimal() or len(external_id) > 100:
         raise SourceError("В ссылке Циан отсутствует числовой ID.")
+    offer_id = offer.get("id") or offer.get("cianId")
+    if offer_id is not None and str(offer_id) != external_id:
+        raise SourceError("ID объявления Циана не совпадает с ID в ссылке.")
 
     geo = _json_object(offer.get("geo"))
     geo_parts = [_json_object(part) for part in geo.get("address", [])] if isinstance(geo.get("address"), list) else []
@@ -145,13 +153,69 @@ def _record(item, operation, *, kind="commercial"):
         area_raw=area_raw, area_unit_raw=area_unit, floor=to_int(offer.get("floorNumber")),
         **address_fields(address),
     )
-    for part in geo_parts:
-        if part.get("type") in ("region", "district"):
-            key = "region" if part["type"] == "region" else "district_or_okrug"
-            record[key] = sanitize_text(part.get("name")) or record.get(key)
-    record.update(_price(_json_object(offer.get("bargainTerms"))))
-    normalize_listing(record)
+    terms = _json_object(offer.get("bargainTerms"))
+    record.update(_price(terms))
+    # Полная сумма из другого блока может быть указана за иной период.
+    if record.get("price_basis") == "per_sqm":
+        record.update(source_price_per_m2=record["price"], source_price_per_m2_rent_period=record["rent_period"])
+    _structured(record, offer)
+    if record.get("power_kw") is None:
+        record["power_kw"] = to_int(_json_object(offer.get("electricity")).get("power"))
+    user = _json_object(offer.get("user"))
+    if user.get("isHidden") is not True:
+        record["seller_name"] = sanitize_text(user.get("agencyName")) or None
+    if offer.get("isByHomeowner") is True or offer.get("isByCommercialOwner") is True:
+        record["seller_type"] = "Собственник"
+    elif user.get("isBuilder") is True:
+        record["seller_type"] = "Застройщик"
+    elif user.get("isAgent") is True:
+        record["seller_type"] = "Агентство"
+    if isinstance(offer.get("hasSecurity"), bool):
+        record["has_security"] = offer["hasSecurity"]
+    if isinstance(offer.get("hasEncumbrances"), bool):
+        record["encumbrances"] = "Есть" if offer["hasEncumbrances"] else "Нет"
+    if (income := to_float(offer.get("monthlyIncome"))) is not None:
+        record["monthly_income"] = income
+    if operation == "rent":
+        lease = {"direct": "Прямая аренда", "sublease": "Субаренда"}.get(sanitize_text(terms.get("leaseType")))
+        if lease:
+            record["deal_type"] = lease
+        monthly = to_float(offer.get("priceTotalPerMonthRur"))
+        if monthly is not None and monthly >= 0:
+            record.update(price=monthly, price_basis="total", rent_period="month")
+        annual_rate = to_float(offer.get("pricePerUnitAreaPerYearRur"))
+        if not is_land and annual_rate is not None and annual_rate >= 0:
+            record.update(source_price_per_m2=annual_rate, source_price_per_m2_rent_period="year")
+    utilities = []
+    for key, label in (("hasWater", "Вода"), ("hasGas", "Газ"), ("hasElectricity", "Электричество"),
+                       ("hasDrainage", "Канализация")):
+        if isinstance(offer.get(key), bool):
+            utilities.append(label + (": есть" if offer[key] else ": нет"))
+    if utilities:
+        field = "land_communications" if is_land else "engineering"
+        record[field] = "; ".join(filter(None, [record.get(field), *utilities]))
+    if offer.get("hasParking") is True and not record.get("logistics"):
+        record["logistics"] = "Есть парковка"
     return record
+
+
+def _record(item, operation, *, kind="commercial"):
+    from .cian_public import description_fields, _apply_facts, _data_facts
+    from .vat import apply_vat
+
+    item = _json_object(item)
+    offer = _json_object(item.get("offer")) or item
+    record = _base_record(offer, operation, kind)
+    if record is None:
+        return None
+    facts = _data_facts(offer)
+    if item is not offer:
+        facts.update(_data_facts(item))
+    independent_rate = _apply_facts(record, facts, kind, offer=offer)
+    description_fields(record, kind)
+    record["cian_explicit_facts"] = facts
+    apply_vat(record, _vat_fields(offer, facts))
+    return normalize_listing(record, independent_rate=independent_rate)
 
 
 def _records(session, args, operation, *, kind="commercial"):
@@ -214,8 +278,9 @@ def _collect_agent(args):
         raise SourceError(" | ".join(errors))
 
 
-def collect(args, _db):
+def collect(args, _db, *, progress=None):
     from .cian_public import audit_records, collect_public
 
-    records = _collect_agent(args) if getattr(args, "cian_agent_api", False) else collect_public(args, defer_screenshot=_db is not None)
-    yield from audit_records(records, getattr(args, "cian_audit", "logs/cian-fields.json"))
+    records = _collect_agent(args) if getattr(args, "cian_agent_api", False) else collect_public(
+        args, defer_screenshot=_db is not None or getattr(args, "full", False), progress=progress)
+    yield from audit_records(records, getattr(args, "cian_audit", "logs/cian-fields.json"), progress=progress)

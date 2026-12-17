@@ -1,0 +1,35 @@
+{
+  "renovation": [
+    {
+      "value": "в отличном состоянии",
+      "count": 189
+    },
+    {
+      "value": null,
+      "count": 1956
+    },
+    {
+      "value": "требуется ремонт",
+      "count": 101
+    },
+    {
+      "value": "в хорошем состоянии",
+      "count": 513
+    },
+    {
+      "value": "черновая отделка",
+      "count": 114
+    }
+  ],
+  "avito": {
+    "active": 94,
+    "withPhotos": 1,
+    "withScreenshots": 1
+  },
+  "health": {
+    "status": "ok",
+    "database": "connected",
+    "marketSupplyCount": 2873,
+    "mediaDir": "/app/media"
+  }
+}

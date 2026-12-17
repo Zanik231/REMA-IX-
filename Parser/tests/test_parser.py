@@ -1,5 +1,5 @@
 import csv
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -28,6 +28,34 @@ def record(ext_id='test-1', **changes):
 
 
 class ParserTests(unittest.TestCase):
+    def test_one_ruble_export_does_not_change_raw_observation(self):
+        for basis in ('total', 'per_sqm'):
+            listing = record()
+            listing.update(price=1, price_basis=basis, source_price_per_m2=1,
+                           source_price_per_m2_rent_period='month')
+            row = db_export_row(listing)
+            self.assertEqual(listing['price'], 1)
+            for key in ('price_amount', 'source_price_per_m2', 'source_price_per_m2_rent_period'):
+                self.assertIsNone(row['price_history.' + key])
+        listing.update(price=5000)
+        self.assertEqual(db_export_row(listing)['price_history.price_amount'], 5000)
+        self.assertEqual(db_export_row(listing)['price_history.source_price_per_m2'], 1)
+
+    def test_publication_date_uses_tomsk_midnight_in_export(self):
+        for value in (date(2026, 12, 1), '2026-12-01'):
+            with self.subTest(value=value):
+                row = db_export_row(record(date_published=value))
+                self.assertEqual(row['market_supply.date_publication'], '2026-12-01T00:00:00+07:00')
+        self.assertIsNone(db_export_row(record(date_published='2026-02-31'))['market_supply.date_publication'])
+
+    def test_bad_coordinates_are_discarded_as_a_pair(self):
+        for lat, lon in ((56.5, None), (None, 84.9), (91, 84.9), (56.5, -181)):
+            with self.subTest(lat=lat, lon=lon):
+                listing = record(latitude=lat, longitude=lon)
+                self.assertEqual((listing['latitude'], listing['longitude']), (None, None))
+                row = db_export_row(dict(listing, latitude=lat, longitude=lon))
+                self.assertEqual((row['address.latitude'], row['address.longitude']), (None, None))
+
     def test_all_sources_continue_after_collector_exception(self):
         from contextlib import redirect_stderr
         from io import StringIO
@@ -281,7 +309,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(set(FIELDS), set(FIELDS_RU))
         values = {"operation_kind": "sale", "object_view": "Земля", "floor": 0, "has_nds": False, "street": " "}
         missing = missing_fields(values)
-        self.assertIn("street", missing)
+        self.assertNotIn("street", missing)
         self.assertIn("land_vri", missing)
         self.assertIn("rooms", missing)
         self.assertNotIn("floor", missing)
@@ -332,7 +360,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(parsing.parse_detail_html(html)['floor'], 0)
         self.assertIsNone(parsing._floor('Весь дом'))
         for raw, expected in (('Офисное', 'Офис'), ('Складское', 'Склад'),
-                              ('Торговые', 'Торговое'), ('Производственные', 'Производство'),
+                              ('Торговые', 'Торговля'), ('Производственные', 'Производство'),
                               ('Производственно-складские', 'Производственно-складские'),
                               ('Торгово-офисные', 'Торгово-офисные')):
             self.assertEqual(parsing.finalize({'object_type_raw': raw})['object_type'], expected)
@@ -355,11 +383,12 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(rec['house_number'], '12')
         self.assertEqual(rec['region'], 'Томская область')
         self.assertEqual(rec['district_or_okrug'], 'Октябрьский район')
-        self.assertEqual(rec['settlement'], 'г. Томск')
+        self.assertEqual(rec['settlement'], 'г.Томск')
         self.assertEqual((rec['price'], rec['price_basis'], rec['rent_period']), (1200, 'per_sqm', 'year'))
         self.assertIn('100 кВт', rec['description'])
+        self.assertIs(rec['has_nds'], True)
         for key in ('power_kw', 'ceiling_height_m', 'has_separate_entrance',
-                    'has_security', 'has_nds', 'is_gab', 'monthly_income', 'building_year',
+                    'has_security', 'is_gab', 'monthly_income', 'building_year',
                     'cadastral_number', 'deal_type'):
             self.assertNotIn(key, rec)
 
@@ -373,7 +402,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(rec['district_or_okrug'], 'Советский район')
         rec = parsing.finalize({'district_raw': 'Советский район',
                                 'district_or_okrug': 'Городской округ г. Томск'})
-        self.assertEqual(rec['district_or_okrug'], 'Городской округ г. Томск')
+        self.assertEqual(rec['district_or_okrug'], 'Советский район')
         self.assertNotIn('district_or_okrug', parsing.finalize({'district_raw': 'Северск'}))
 
     def test_settlement_from_address(self):
@@ -404,7 +433,7 @@ class ParserTests(unittest.TestCase):
         for district in ('Советский район', 'Ленинский район',
                          'Октябрьский район', 'Кировский район'):
             self.assertEqual(parsing.finalize({'district_raw': district})['settlement'],
-                             'г. Томск')
+                             'г.Томск')
         self.assertNotIn('settlement', parsing.finalize({'district_raw': 'Томский район'}))
 
     def test_meta_and_plain_text_are_not_fallbacks(self):
@@ -551,6 +580,7 @@ class ParserTests(unittest.TestCase):
         db.stats = {'errors': 0}
         db.active_external_ids.return_value = {'sale-gone'}
         with patch('sys.argv', ['parser', '--operation', 'both']), \
+                patch.object(cli, '_deduplicate', return_value=0), \
                 patch.object(cli, 'DbWriter', return_value=db), \
                 patch.object(parsing, 'crawl_listing', side_effect=[
                     ({'sale-1': 'card'}, True), ({'rent-1': 'card'}, False),
@@ -569,6 +599,7 @@ class ParserTests(unittest.TestCase):
         db = MagicMock()
         db.stats = {'errors': 0}
         with patch('sys.argv', ['parser', '--property-type', 'commercial', '--operation', 'rent', '--limit', '1']), \
+                patch.object(cli, '_deduplicate', return_value=0), \
                 patch.object(cli, 'DbWriter', return_value=db), \
                 patch.object(parsing, 'crawl_listing', return_value=({'rent-1': 'card'}, True)) as crawl, \
                 patch.object(parsing, 'process_one', return_value=record('rent-1', operation_kind='rent')):
@@ -659,6 +690,23 @@ class ParserTests(unittest.TestCase):
                 self.assertEqual(details["price"], 12500)
                 self.assertEqual(details["source_price_per_m2"], 1470)
 
+    def test_avito_partial_rent_with_split_price_label(self):
+        from rema_parser import avito
+
+        html = """
+        <h1 data-marker="item-view/title-info">Свободного назначения, 160 м²</h1>
+        <ul data-marker="item-view/item-params"><li>Общая площадь: 2000 м²</li>
+        <li>Аренда части: возможна</li></ul>
+        <div><span data-marker="item-view/item-price">399 ₽</span></div>
+        <div>в месяц <span>за м<sup>2</sup></span></div>
+        <div>798 000 ₽ в месяц</div>
+        """
+        url = "https://www.avito.ru/seversk/kommercheskaya_nedvizhimost/pomeschenie_7300867241"
+        record = avito._detail(html, "rent", url)
+        self.assertEqual((record["price"], record["price_basis"], record["rent_period"]),
+                         (399, "per_sqm", "month"))
+        self.assertEqual(record["area_m2"], 160)
+
     def test_reads_source_rate_from_avito_and_cian(self):
         from rema_parser import avito, cian
 
@@ -684,8 +732,9 @@ class ParserTests(unittest.TestCase):
     def test_export_omits_inferred_fields_and_defaults(self):
         row = db_export_row(record(description='100 кВт', power_kw=100, has_security=True, has_nds=True))
         for column in ('market_supply.description_text', 'spec_building.power_kwt',
-                       'spec_building.is_has_security', 'spec_market_deal.has_nds'):
+                       'spec_building.is_has_security'):
             self.assertNotIn(column, row)
+        self.assertIs(row['spec_market_deal.has_nds'], True)
         row = db_export_row(dict(check_status=parsing.STATUS_FOUND))
         self.assertIsNone(row['market_supply.source_area_unit'])
         self.assertIsNone(row['region.name'])
@@ -705,7 +754,7 @@ class ParserTests(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]['source_platform.name'], 'Ру09')
             data = json.loads(prefix.with_suffix('.json').read_text(encoding='utf-8'))
-            self.assertEqual(data[0]['district_or_okrug.name'], 'Городской округ г. Томск')
+            self.assertEqual(data[0]['district_or_okrug.name'], 'Кировский район')
 
     def test_xlsx_keeps_house_number_as_text(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -824,8 +873,6 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.writer.cur.fetchone(), (False, None, 20, 2, 65000))
 
     def test_older_archive_preserves_current_offer_and_history(self):
-        from datetime import timedelta
-
         current = record()
         self.writer.save(current)
         self.writer.save(record(price=200, archive_snapshot=True,
@@ -833,6 +880,55 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.writer.stats["skipped"], 1)
         self.assertEqual(self.scalar("SELECT price_amount FROM price_history"), current["price"])
         self.assertEqual(self.scalar("SELECT count(*) FROM price_history"), 1)
+
+    def test_late_checks_cannot_undo_newer_observations(self):
+        current = record()
+        checked = current['checked_at']
+        self.writer.save(current)
+        for status in (parsing.STATUS_REMOVED, parsing.STATUS_FAILED, parsing.STATUS_FOUND):
+            self.writer.save(record(check_status=status, price=1, checked_at=checked - timedelta(minutes=1)))
+        self.writer.save(record(archive_snapshot=True, price=2, checked_at=checked))
+        self.writer.cur.execute('SELECT is_active, verification_status, date_last FROM market_supply')
+        self.assertEqual(self.writer.cur.fetchone(), (True, 'found', checked))
+        self.writer.save(record(check_status=parsing.STATUS_REMOVED, checked_at=checked + timedelta(minutes=2)))
+        self.writer.save(record(checked_at=checked + timedelta(minutes=1), price=3))
+        self.writer.save(record(check_status=parsing.STATUS_REMOVED, checked_at=checked + timedelta(minutes=4)))
+        self.writer.save(record(checked_at=checked + timedelta(minutes=3), price=4))
+        self.assertEqual(self.scalar('SELECT delisted_at FROM market_supply'), checked + timedelta(minutes=2))
+        self.assertEqual(self.scalar('SELECT date_last FROM market_supply'), checked + timedelta(minutes=4))
+        self.assertFalse(self.scalar('SELECT is_active FROM market_supply'))
+        self.assertEqual(self.scalar('SELECT count(*) FROM price_history'), 1)
+        self.assertEqual(self.writer.stats['skipped'], 6)
+        self.assertEqual(self.writer.stats['errors'], 0)
+
+    def test_late_unpriced_card_cannot_replace_the_latest_screenshot(self):
+        from rema_parser import cli, media
+
+        current = record('123')
+        self.writer.save(current)
+        self.writer.commit()
+        stale = record('123', price=None, checked_at=current['checked_at'] - timedelta(hours=1),
+                       _screenshot_page=MagicMock())
+        fresh = record('123', price=None, checked_at=current['checked_at'] + timedelta(hours=1),
+                       _screenshot_page=MagicMock())
+        config = dict(user='test', host='local', port=0, database='test')
+        with tempfile.TemporaryDirectory() as folder, patch(
+                'sys.argv', ['parser', '--log', str(Path(folder) / 'collect.log')]), patch.object(
+                cli, 'DbWriter', return_value=self.writer), patch.object(
+                self.writer, 'close', side_effect=self.writer.commit), patch.object(
+                media, 'capture_browser_media') as capture:
+            self.assertEqual(cli._collect('ru09', cli.parse_args(), config, [], candidates=[stale, fresh]), 0)
+        capture.assert_called_once()
+        self.assertIs(capture.call_args.args[3], fresh)
+
+    def test_checks_without_a_time_zone_use_tomsk_time(self):
+        self.writer.cur.execute("SET LOCAL TIME ZONE 'UTC'")
+        self.writer.save(record(checked_at=datetime(2026, 12, 12, 8, 30)))
+        self.writer.save(record(checked_at=datetime(2026, 12, 12, 1, 0, tzinfo=timezone.utc), price=1))
+        self.assertEqual(self.scalar('SELECT date_last FROM market_supply'),
+                         datetime(2026, 12, 12, 1, 30, tzinfo=timezone.utc))
+        self.assertEqual(self.writer.stats['skipped'], 1)
+        self.assertEqual(self.writer.stats['errors'], 0)
 
     def test_overlapping_writers_add_one_offer_and_price(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -884,6 +980,8 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.scalar('SELECT count(*) FROM price_history'), 1)
         self.assertEqual(self.scalar('SELECT count(*) FROM address'), 1)
         self.assertEqual(self.scalar('SELECT count(*) FROM settlement'), 4)
+        self.assertEqual(self.scalar('SELECT d.name FROM address JOIN settlement USING(id_settlement) '
+                                     'JOIN district_or_okrug d USING(id_district_or_okrug)'), 'Томский район')
         self.assertEqual(self.scalar('SELECT count(*) FROM source_platform'), 3)
         self.assertEqual(self.scalar('SELECT count(*) FROM deal_types'), 5)
         r['price'] += 100
@@ -893,6 +991,119 @@ class DatabaseTests(unittest.TestCase):
         reverted_price = self.writer.save(r, track_price=True)
         self.assertGreater(reverted_price, changed_price)
         self.assertEqual(self.scalar('SELECT count(*) FROM price_history'), 3)
+
+    def test_repeat_only_writes_changed_tables_and_advances_last_check(self):
+        def versions():
+            return {table: self.scalar(f"SELECT ctid FROM {table}") for table in (
+                "object_profile", "spec_building", "spec_market_deal", "listing_address_review", "price_history")}
+
+        first = record(latitude=56.5123497, longitude=84.9358, area_raw="127,29",
+                       ceiling_height_m=3.14, has_nds=False, building_year=2009)
+        self.writer.save(first)
+        before = versions()
+        later = first["checked_at"] + timedelta(hours=1)
+        self.writer.save(dict(first, checked_at=later))
+        self.assertEqual(self.scalar("SELECT date_last FROM market_supply"), later)
+        self.assertEqual(versions(), before)
+        self.writer.save(dict(first, checked_at=later, building_year=None, has_nds=True))
+        after = versions()
+        self.assertEqual({k for k in before if before[k] != after[k]}, {"spec_building", "spec_market_deal"})
+        self.assertIsNone(self.scalar("SELECT building_year FROM spec_building"))
+        self.assertIs(self.scalar("SELECT has_nds FROM spec_market_deal"), True)
+        self.assertEqual(self.writer.stats["errors"], 0)
+
+    def test_rounded_pin_does_not_replace_complete_address_with_partial_one(self):
+        first = record(latitude=56.5123495, longitude=84.9358123)
+        self.writer.save(first)
+        self.writer.save(dict(first, street=None, house_number=None))
+        self.assertEqual(self.scalar("SELECT street FROM object_profile JOIN address USING(id_address)"), "Тимакова")
+        self.assertEqual(self.scalar("SELECT latitude::text FROM object_profile"), "56.512350")
+        self.assertEqual(self.scalar("SELECT count(*) FROM address"), 1)
+        self.assertEqual(self.writer.stats["errors"], 0)
+
+    def test_repeat_repairs_missing_specs_and_updates_first_legacy_row(self):
+        first = record(building_year=2000, has_nds=True)
+        self.writer.save(first)
+        self.writer.cur.execute("""
+            ALTER TABLE spec_building DROP CONSTRAINT spec_building_profile_unique;
+            INSERT INTO spec_building (id_profile, building_year) SELECT id_profile, 1991 FROM object_profile;
+            DELETE FROM spec_market_deal
+        """)
+        self.writer.save(dict(first, building_year=2010))
+        self.assertEqual(self.scalar("SELECT array_agg(building_year ORDER BY id_building) FROM spec_building"),
+                         [2010, 1991])
+        self.assertEqual(self.scalar("SELECT count(*) FROM spec_market_deal WHERE has_nds"), 1)
+        self.assertEqual(self.writer.stats["errors"], 0)
+
+    def test_distinct_map_pins_for_incomplete_addresses(self):
+        common = dict(street=None, house_number=None, microdistrict_or_zone='СНТ Виленский',
+                      latitude=56.770282, longitude=84.905643)
+        self.writer.save(record('plot-a', **common))
+        self.writer.save(record('plot-b', **dict(common, latitude=56.770034)))
+        self.writer.commit()
+        self.writer.save(record('plot-a', **common))
+        self.assertEqual(self.scalar('SELECT count(DISTINCT id_address) FROM object_profile'), 2)
+        self.assertEqual(self.scalar('SELECT count(*) FROM address'), 2)
+        self.assertEqual(self.writer.stats['errors'], 0)
+
+    def test_missing_pin_does_not_borrow_coordinates_from_another_plot(self):
+        zone = dict(street=None, house_number=None, microdistrict_or_zone='СНТ Сосна')
+        self.writer.save(record('plot-a', **zone, latitude=56.4, longitude=84.8))
+        self.writer.save(record('plot-b', **zone))
+        self.writer.save(record('plot-a', **zone))
+        self.writer.cur.execute(
+            'SELECT p.latitude::float8, p.longitude::float8, a.latitude::float8, a.longitude::float8 '
+            'FROM object_profile p JOIN address a USING(id_address) ORDER BY id_profile')
+        self.assertEqual(self.writer.cur.fetchall(), [(56.4, 84.8, 56.4, 84.8), (None, None, None, None)])
+        self.assertEqual(self.writer.stats['errors'], 0)
+
+    def test_pin_stays_with_its_address_and_cannot_be_partially_replaced(self):
+        self.writer.save(record(latitude=56.5, longitude=84.9))
+        self.writer.save(dict(record(), latitude=55, longitude=None))
+        self.writer.save(record(street=None, house_number=None))
+        query = ('SELECT street, house_number, p.latitude::float8, p.longitude::float8 '
+                 'FROM object_profile p JOIN address a USING(id_address)')
+        self.writer.cur.execute(query)
+        self.assertEqual(self.writer.cur.fetchone(), ('Тимакова', '31/1', 56.5, 84.9))
+        self.writer.save(record(street=None, house_number=None, latitude=56.5, longitude=84.9))
+        self.writer.cur.execute(query)
+        self.assertEqual(self.writer.cur.fetchone(), ('Тимакова', '31/1', 56.5, 84.9))
+        self.writer.save(record(street='Мира', house_number='3'))
+        self.writer.cur.execute(query)
+        self.assertEqual(self.writer.cur.fetchone(), ('Мира', '3', None, None))
+        self.assertEqual(self.writer.stats['errors'], 0)
+
+    def test_repeated_collection_keeps_address_until_a_new_one_is_available(self):
+        self.writer.save(record())
+        old_id = self.scalar('SELECT id_address FROM object_profile')
+        self.writer.save(record(street=None, house_number=None, district_raw=None,
+                                district_or_okrug=None, settlement=None))
+        self.assertEqual(self.scalar('SELECT id_address FROM object_profile'), old_id)
+        self.writer.save(record(street='Макарова', house_number='11', district_raw='Иркутск',
+                                district_or_okrug='Иркутск'))
+        self.assertEqual(self.scalar("SELECT d.name FROM object_profile JOIN address USING(id_address) "
+                                     "JOIN settlement USING(id_settlement) JOIN district_or_okrug d "
+                                     "USING(id_district_or_okrug)"), 'Октябрьский район')
+        self.assertEqual(self.writer.stats['errors'], 0)
+
+    def test_cian_independent_rate_keeps_unknown_period_in_db_and_export(self):
+        from rema_parser import cian_public, cian
+        from tests.test_cian import offer, card, fact
+
+        item = offer(fullUrl="https://tomsk.cian.ru/rent/commercial/123/", pricePerUnitAreaPerYearRur=7200)
+        public = cian_public.detail(card(item, facts=fact("Цена за метр", "6000 ₽")), "rent")
+        agent = cian._record({"offer": item, "sidebar": [{"title": "Цена за метр", "value": "6000 ₽"}]}, "rent")
+        self.writer.close()
+        self.writer = DbWriter({'dsn': os.environ['REMA_TEST_DSN'],
+                                'options': f'-c search_path={self.schema_name}'}, source_name="Циан")
+        for row in (public, agent):
+            self.assertEqual(row["source_price_per_m2"], 6000)
+            self.assertIsNone(db_export_row(row)["price_history.source_price_per_m2_rent_period"])
+            self.writer.save(row)
+            self.writer.cur.execute("SELECT rent_period, source_price_per_m2, source_price_per_m2_rent_period "
+                                    "FROM price_history")
+            self.assertEqual(self.writer.cur.fetchall(), [("month", 6000, None)])
+        self.assertEqual(self.writer.stats["errors"], 0)
 
     def test_rent_persistence_price_basis_period_and_scope(self):
         sale = record('sale-1')
@@ -911,7 +1122,9 @@ class DatabaseTests(unittest.TestCase):
         rent['price_basis'] = 'total'
         rent['source_price_per_m2'] = rent['source_price_per_m2_rent_period'] = None
         self.writer.save(rent)
-        self.assertEqual(self.scalar("SELECT count(*) FROM price_history ph JOIN market_supply ms USING(id_supply) WHERE external_obj_id='rent-1'"), 3)
+        self.assertEqual(self.scalar("SELECT count(*) FROM price_history ph JOIN market_supply ms USING(id_supply) WHERE external_obj_id='rent-1'"), 1)
+        self.writer.cur.execute("SELECT price_basis, rent_period FROM price_history ph JOIN market_supply ms USING(id_supply) WHERE external_obj_id='rent-1'")
+        self.assertEqual(self.writer.cur.fetchall(), [('total', 'month')])
         self.assertEqual(self.scalar('SELECT count(*) FROM deal_types'), 5)
 
     def test_source_rate_migration_and_changes_with_same_total(self):
@@ -933,8 +1146,36 @@ class DatabaseTests(unittest.TestCase):
             "SELECT source_price_per_m2::float8, source_price_per_m2_rent_period "
             "FROM price_history ORDER BY id_history"
         )
-        self.assertEqual(self.writer.cur.fetchall(), [(None, None), (999.5, 'year'), (None, None)])
+        self.assertEqual(self.writer.cur.fetchall(), [(None, None)])
+        self.assertEqual(self.writer.stats['prices'], 1)
         self.assertEqual(self.writer.stats['errors'], 0)
+
+    def test_unavailable_page_does_not_delist_or_advance_last_success(self):
+        listing = record("123")
+        self.writer.save(listing)
+        check = parsing.new_record("123", "sale")
+        check.update(checked_at=listing["checked_at"] + timedelta(hours=1),
+                     check_status=parsing.STATUS_UNAVAILABLE)
+        self.writer.save(check)
+        self.writer.cur.execute("SELECT is_active, verification_status, delisted_at, date_last FROM market_supply")
+        self.assertEqual(self.writer.cur.fetchone(), (True, "page_unavailable", None, listing["checked_at"]))
+        self.assertEqual(self.writer.stats["deactivated"], 0)
+        self.assertEqual(self.scalar("SELECT price_amount FROM price_history"), listing["price"])
+        self.assertEqual(self.writer.stats["errors"], 0)
+
+    def test_vat_conflicts_survive_old_and_pending_ai_jobs(self):
+        from rema_parser.description_ai import _apply
+        listing = record(description="Без НДС", vat_diagnostic={"status": "conflict"})
+        self.writer.save(listing)
+        supply = self.scalar("SELECT id_supply FROM market_supply")
+        self.assertNotIn("has_nds", self.scalar("SELECT fields FROM description_ai_job"))
+        self.assertEqual(_apply(self.writer.cur, supply, {"has_nds": True}, ["has_nds"], self.writer.options), {})
+        self.writer.cur.execute("""UPDATE description_ai_job SET applied_values='{"has_nds": true}'""")
+        self.writer.save(listing)
+        self.assertIsNone(self.scalar("SELECT has_nds FROM spec_market_deal"))
+        self.writer.save(dict(listing, has_nds=False, vat_diagnostic={"status": "parsed"}))
+        self.assertIs(self.scalar("SELECT has_nds FROM spec_market_deal"), False)
+        self.assertEqual(self.writer.stats["errors"], 0)
 
     def test_failed_check_removal_and_reactivation(self):
         r = record()
@@ -954,12 +1195,14 @@ class DatabaseTests(unittest.TestCase):
     def test_failed_record_does_not_poison_lookup_cache(self):
         r = record(district_raw='Томский', address_raw='пос. Новый, Новая 1')
         r['floor_load_t_m2'] = 10000  # intentional NUMERIC(5,2) overflow
-        self.writer.save(r)
+        self.writer.save(r, track_price=True)
+        self.assertTrue(r['_skip_media'])
         self.assertEqual(self.writer.stats['errors'], 1)
         self.assertEqual(self.writer.stats['inserted'], 0)
         self.assertEqual(self.scalar('SELECT count(*) FROM market_supply'), 0)
         r['floor_load_t_m2'] = 2
-        self.writer.save(r)
+        self.writer.save(r, track_price=True)
+        self.assertFalse(r['_skip_media'])
         self.assertEqual(self.writer.stats['errors'], 1)
         self.assertEqual(self.scalar('SELECT count(*) FROM market_supply'), 1)
 
@@ -971,13 +1214,73 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.scalar('SELECT total_area FROM object_profile'), 100)
         self.assertEqual(self.writer.stats['errors'], 0)
 
+    def test_partial_update_preserves_publication_date_and_original_area_unit(self):
+        self.writer.save(record(object_view='Земля', area_raw='10', area_unit_raw='сот.',
+                                date_published='2026-12-01'))
+        self.writer.save(record(object_view='Земля', area_raw=None, area_unit_raw=None))
+        self.writer.cur.execute(
+            'SELECT total_area, source_area_unit, date_publication '
+            'FROM market_supply JOIN object_profile USING(id_profile)')
+        self.assertEqual(self.writer.cur.fetchone(), (1000, 'sotka', datetime(2026, 11, 30, 17, tzinfo=timezone.utc)))
+        self.assertEqual(self.writer.stats['errors'], 0)
+
+    def test_first_description_cannot_revert_a_newer_price_and_publication_date(self):
+        from psycopg2.extras import Json
+        from rema_parser.description_ai import _apply
+
+        self.writer.save(record(price=None, description='Цена 1000 рублей. Опубликовано 1 декабря.'))
+        supply = self.scalar('SELECT id_supply FROM market_supply')
+        self.writer.cur.execute("SET LOCAL TIME ZONE 'UTC'")
+        values = {'date_published': '2026-12-01', 'price': 1000, 'price_basis': 'total'}
+        applied = _apply(self.writer.cur, supply, values, values.keys(), self.writer.options)
+        self.assertEqual(applied, values)
+        self.writer.cur.execute('UPDATE description_ai_job SET applied_values=%s', (Json(applied),))
+        self.assertEqual(self.scalar('SELECT date_publication FROM market_supply'),
+                         datetime(2026, 11, 30, 17, tzinfo=timezone.utc))
+        self.writer.save(record(price=1500, date_published='2026-12-02'))
+        self.writer.save(record(price=None, date_published=None))
+        self.assertEqual(self.scalar('SELECT date_publication FROM market_supply'),
+                         datetime(2026, 12, 1, 17, tzinfo=timezone.utc))
+        self.writer.cur.execute('SELECT price_amount FROM price_history ORDER BY id_history')
+        self.assertEqual(self.writer.cur.fetchall(), [(1000,), (1500,)])
+        self.assertEqual(self.writer.stats['errors'], 0)
+
+    def test_identical_price_does_not_rewrite_the_history_row(self):
+        listing = record(price=123.45, source_price_per_m2=12.34)
+        version = self.writer.save(listing, track_price=True)
+        before = self.scalar('SELECT ctid FROM price_history')
+        self.assertEqual(self.writer.save(listing, track_price=True), version)
+        self.assertEqual(self.scalar('SELECT ctid FROM price_history'), before)
+        listing.update(source_price_per_m2=11.11)
+        self.assertEqual(self.writer.save(listing, track_price=True), version)
+        self.assertEqual(self.scalar('SELECT source_price_per_m2::float8 FROM price_history'), 11.11)
+        self.assertEqual(self.writer.stats['errors'], 0)
+
+    def test_description_terms_only_fill_gaps_for_the_same_unchanged_price(self):
+        rent = dict(operation_kind='rent', description='Цена за метр в год.')
+        self.writer.save(record(**rent, price=1000, price_basis='per_sqm', rent_period='year'))
+        self.writer.cur.execute("""UPDATE description_ai_job
+            SET applied_values='{"price_basis":"per_sqm","rent_period":"year"}'""")
+        self.writer.save(record(**rent, price=1000))
+        self.writer.save(record(**rent, price=1500))
+        self.writer.cur.execute('SELECT price_basis, rent_period FROM price_history ORDER BY id_history')
+        self.assertEqual(self.writer.cur.fetchall(), [('per_sqm', 'year'), ('total', None)])
+        self.writer.save(record(**rent, price=1500, price_basis='total', rent_period='month'))
+        self.writer.save(record(**rent, price=1500))
+        self.writer.cur.execute('SELECT price_amount, price_basis, rent_period FROM price_history ORDER BY id_history')
+        self.assertEqual(self.writer.cur.fetchall(), [(1000, 'per_sqm', 'year'), (1500, 'total', None)])
+        self.assertEqual(self.writer.stats['errors'], 0)
+
     def test_price_history_handles_null_period_transitions(self):
         r = record('rent-null', operation_kind='rent', rent_period=None)
+        versions = []
         for period in (None, None, 'month', 'month', None, None):
-            self.writer.save(dict(r, rent_period=period, notes=[]))
+            versions.append(self.writer.save(dict(r, rent_period=period, notes=[]), track_price=True))
         self.writer.cur.execute('SELECT rent_period FROM price_history ORDER BY id_history')
-        self.assertEqual(self.writer.cur.fetchall(), [(None,), ('month',), (None,)])
-        self.assertEqual(self.writer.stats['prices'], 3)
+        self.assertEqual(self.writer.cur.fetchall(), [(None,)])
+        self.assertEqual(self.writer.stats['prices'], 1)
+        self.assertIsNotNone(versions[0])
+        self.assertTrue(all(version == versions[0] for version in versions))
         self.assertEqual(self.writer.stats['errors'], 0)
 
     def test_spec_update_keeps_one_row_and_normalizes_renovation(self):
@@ -993,10 +1296,114 @@ class DatabaseTests(unittest.TestCase):
             self.writer.cur.execute('ROLLBACK TO SAVEPOINT duplicate_spec')
         self.writer.save(dict(r, floors_total=3, finish_state='оборудование', notes=[]))
         self.assertEqual(self.scalar('SELECT total_floors FROM spec_building'), 3)
-        self.assertEqual(self.scalar('SELECT renovation_state FROM spec_market_deal'), 'черновая отделка')
+        self.assertIsNone(self.scalar('SELECT renovation_state FROM spec_market_deal'))
+        self.assertEqual(self.scalar('SELECT renovation_state_raw FROM spec_market_deal'), 'оборудование')
         self.writer.save(dict(r, finish_state='Требуется ремонт', notes=[]))
         self.assertEqual(self.scalar('SELECT renovation_state FROM spec_market_deal'), 'требуется ремонт')
         self.assertEqual(self.writer.stats['errors'], 0)
+
+
+    def test_cian_finish_preserves_raw_normalizes_and_is_excluded_from_ai_queue(self):
+        from rema_parser.description_ai import _current_fields, missing_fields
+
+        self.writer.close()
+        self.writer = DbWriter({'dsn': os.environ['REMA_TEST_DSN'],
+                                'options': f'-c search_path={self.schema_name}'}, source_name='Циан')
+        rec = record('raw-finish', source='Циан', finish_state='Офисная отделка',
+                     description='Дизайнерский ремонт, отличное состояние.')
+        self.writer.save(rec)
+        self.assertEqual(self.scalar('SELECT renovation_state FROM spec_market_deal'), 'в хорошем состоянии')
+        self.assertEqual(self.scalar('SELECT renovation_state_raw FROM spec_market_deal'), 'Офисная отделка')
+        fields = self.scalar('SELECT fields FROM description_ai_job')
+        self.assertNotIn('finish_state', fields)
+        self.assertNotIn('finish_type', fields)
+        id_supply = self.scalar('SELECT id_supply FROM market_supply')
+        current = _current_fields(self.writer.cur, id_supply, fields, self.writer.options)
+        self.assertEqual(current['source'], 'Циан')
+        self.assertNotIn('finish_state', missing_fields({**current, 'finish_state': None}))
+        self.writer.cur.execute("UPDATE description_ai_job SET applied_values="
+                                "'{\"finish_state\": \"в отличном состоянии\"}'::jsonb")
+        self.writer.save(dict(rec, finish_state='Новый вариант отделки', notes=[]))
+        self.assertIsNone(self.scalar('SELECT renovation_state FROM spec_market_deal'))
+        self.assertEqual(self.scalar('SELECT renovation_state_raw FROM spec_market_deal'), 'Новый вариант отделки')
+        self.writer.save(dict(rec, finish_state=None, notes=[]))
+        self.assertIsNone(self.scalar('SELECT renovation_state FROM spec_market_deal'))
+        self.assertEqual(self.scalar('SELECT renovation_state_raw FROM spec_market_deal'), 'Новый вариант отделки')
+        self.assertEqual(self.writer.stats['errors'], 0)
+
+    def test_renovation_migration_preserves_legacy_data_and_allows_raw_text(self):
+        from rema_parser.database import ensure_source_renovation
+
+        self.writer.save(record('legacy-finish', finish_state='Требуется ремонт'))
+        self.writer.cur.execute("ALTER TABLE spec_market_deal ALTER COLUMN renovation_state TYPE VARCHAR(150), "
+                                "ADD CONSTRAINT spec_market_deal_renovation_state_check "
+                                "CHECK (renovation_state IN ('требуется ремонт'))")
+        self.writer.commit()
+        ensure_source_renovation(self.writer.conn)
+        ensure_source_renovation(self.writer.conn)
+        self.assertEqual(self.scalar('SELECT renovation_state FROM spec_market_deal'), 'требуется ремонт')
+        value = 'Исходная формулировка отделки ' * 20
+        self.writer.cur.execute('UPDATE spec_market_deal SET renovation_state=%s', (value,))
+        self.assertEqual(self.scalar('SELECT renovation_state FROM spec_market_deal'), value)
+
+    def test_raw_renovation_migration_is_lossless_and_idempotent(self):
+        from scripts.normalize_renovation import migrate
+
+        self.writer.save(record('raw-migration', finish_state='Без отделки'))
+        self.writer.cur.execute('ALTER TABLE spec_market_deal DROP COLUMN renovation_state_raw')
+        self.writer.cur.execute("UPDATE spec_market_deal SET renovation_state='Офисная отделка'")
+        self.writer.commit()
+        self.assertEqual(migrate(self.writer.conn)['changed'], 1)
+        self.assertEqual(self.scalar('SELECT renovation_state FROM spec_market_deal'), 'Офисная отделка')
+        first = migrate(self.writer.conn, apply=True)
+        self.assertEqual(first['changed'], 1)
+        self.assertEqual(self.scalar('SELECT renovation_state_raw FROM spec_market_deal'), 'Офисная отделка')
+        self.assertEqual(self.scalar('SELECT renovation_state FROM spec_market_deal'), 'в хорошем состоянии')
+        self.assertEqual(migrate(self.writer.conn, apply=True)['changed'], 0)
+        self.assertEqual(self.scalar('SELECT renovation_state_raw FROM spec_market_deal'), 'Офисная отделка')
+
+    def test_missing_finish_keeps_raw_and_normalized_values(self):
+        self.writer.save(record('keep-raw', finish_state='Без отделки'))
+        self.writer.save(record('keep-raw', finish_state=None))
+        self.assertEqual(self.scalar('SELECT renovation_state_raw FROM spec_market_deal'), 'Без отделки')
+        self.assertEqual(self.scalar('SELECT renovation_state FROM spec_market_deal'), 'черновая отделка')
+
+    def test_avito_explicit_fields_are_written_to_database(self):
+        from rema_parser import avito
+        from test_avito import html, URL
+        self.writer.close()
+        self.writer = DbWriter({'dsn': os.environ['REMA_TEST_DSN'],
+                                'options': f'-c search_path={self.schema_name}'}, source_name='Авито')
+        self.writer.save(avito._detail(html(), 'sale', URL))
+        self.assertEqual(self.scalar('SELECT renovation_state_raw FROM spec_market_deal'), 'офисная')
+        self.assertEqual(self.scalar('SELECT renovation_state FROM spec_market_deal'), 'в хорошем состоянии')
+        self.assertEqual(self.scalar('SELECT power_kwt FROM spec_building'), 15)
+        self.assertEqual(self.scalar('SELECT total_floors FROM spec_building'), 5)
+        self.assertTrue(self.scalar('SELECT has_separate_entrance FROM object_profile'))
+        self.assertEqual(self.scalar('SELECT floor_number FROM market_supply'), 1)
+        self.assertEqual(self.writer.stats['errors'], 0)
+
+    def test_avito_expiration_deactivates_without_destroying_listing_or_history(self):
+        from rema_parser import avito
+        from test_avito import html, URL
+        self.writer.close()
+        self.writer = DbWriter({'dsn': os.environ['REMA_TEST_DSN'],
+                                'options': f'-c search_path={self.schema_name}'}, source_name='Авито')
+        row=avito._detail(html(), 'sale', URL)
+        row.update(price=100000,price_basis='total')
+        self.writer.save(row)
+        self.assertEqual(self.scalar('SELECT count(*) FROM price_history'),1)
+        expired=avito._detail('<p>Объявление истекло.</p>','sale',URL)
+        self.writer.save(expired)
+        self.assertFalse(self.scalar('SELECT is_active FROM market_supply'))
+        self.assertEqual(self.scalar('SELECT verification_status FROM market_supply'),'removed_confirmed')
+        first_date=self.scalar('SELECT delisted_at FROM market_supply')
+        self.assertIsNotNone(first_date)
+        self.writer.save(expired)
+        self.assertEqual(self.scalar('SELECT delisted_at FROM market_supply'),first_date)
+        self.assertEqual(self.scalar('SELECT count(*) FROM price_history'),1)
+        self.assertEqual(self.scalar('SELECT count(*) FROM market_supply'),1)
+        self.assertEqual(self.writer.stats['errors'],0)
 
 
 if __name__ == '__main__':

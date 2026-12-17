@@ -1,6 +1,11 @@
 """Общие поля объявления и нормализация значений."""
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from itertools import count
 from math import isfinite
+from .geography import address_review, CITIES as KNOWN_CITIES, clean, is_cheremoshniki, is_zone, locality, street_parts, validated_address, PLACEHOLDERS, TOMSK_CITY
+from .materials import wall_material
+from .quality import normalize_fields
+from .property_types import OBJECT_TYPES, normalize_object_type
 
 RU09_SOURCE = "Ру09"
 TOMSK_TIMEZONE = timezone(timedelta(hours=7), name="Asia/Tomsk")
@@ -32,19 +37,10 @@ PROPERTY_VIEWS = {"commercial": VIEW_COMMERCIAL, "land": VIEW_LAND}
 DEAL_UNKNOWN = "Не указано"
 
 TYPE_UNKNOWN = "Не указано"
-OBJECT_TYPES = {
-    "офис": "Офис", "офисное": "Офис", "офисное помещение": "Офис",
-    "склад": "Склад", "складское": "Склад",
-    "производство": "Производство", "производственное": "Производство",
-    "производственные": "Производство",
-    "торговое": "Торговое", "торговые": "Торговое", "магазин": "Торговое",
-    "свободного назначения": "Нежилое", "свободное назначение": "Нежилое",
-    "нежилое помещение": "Нежилое", "нежилое": "Нежилое",
-}
 AREA_UNITS = {
     "м2": ("sq_m", 1), "м²": ("sq_m", 1), "м^2": ("sq_m", 1),
     "кв.м": ("sq_m", 1), "кв.м.": ("sq_m", 1),
-    "га": ("gectare", 10000), "сот": ("sotka", 100),
+    "га": ("hectare", 10000), "сот": ("sotka", 100),
     "сот.": ("sotka", 100), "сотка": ("sotka", 100),
     "сотки": ("sotka", 100), "соток": ("sotka", 100),
 }
@@ -53,23 +49,8 @@ AREA_UNITS = {
 TOMSK_CITY_DISTRICTS = {
     "советский район", "ленинский район", "октябрьский район", "кировский район",
 }
-SETTLEMENT_PREFIXES = (
-    ("рабочий посёлок", "рп."), ("рабочий поселок", "рп."),
-    ("р.п.", "рп."), ("рп.", "рп."),
-    ("посёлок", "пос."), ("поселок", "пос."), ("пос.", "пос."),
-    ("город", "г."), ("г.", "г."),
-    ("село", "с."), ("с.", "с."),
-    ("деревня", "д."), ("дер.", "д."), ("д.", "д."),
-    ("станица", "ст."), ("ст.", "ст."),
-    ("хутор", "х."), ("х.", "х."),
-)
-KNOWN_CITIES = {
-    "томск": "г. Томск", "северск": "г. Северск", "асино": "г. Асино",
-    "колпашево": "г. Колпашево", "стрежевой": "г. Стрежевой",
-    "кедровый": "г. Кедровый",
-}
 SETTLEMENT_STOP_WORDS = {
-    "ул.", "улица", "переулок", "проспект", "пр-т", "пр-кт", "пр.", "тракт",
+    "ул", "ул.", "улица", "переулок", "проспект", "пр-т", "пр-кт", "пр.", "тракт",
     "площадь", "шоссе", "бульвар", "набережная", "микрорайон", "мкр.", "мкр",
     "стр.", "строение", "пом.", "помещение", "бокс", "уч.", "усл.",
     "томская", "область", "обл.", "район",
@@ -115,6 +96,15 @@ def to_int(value):
     return int(number) if number is not None and number.is_integer() else None
 
 
+def coordinate_pair(latitude, longitude):
+    """Координаты одного наблюдения можно использовать только вместе."""
+    lat = latitude if isinstance(latitude, float) else to_float(latitude)
+    lon = longitude if isinstance(longitude, float) else to_float(longitude)
+    if lat is not None and lon is not None and -90 <= lat <= 90 and -180 <= lon <= 180:
+        return lat, lon
+    return None, None
+
+
 def _number_and_unit(value):
     text = sanitize_text(value)
     index = 0
@@ -124,17 +114,37 @@ def _number_and_unit(value):
 
 
 def area_unit_code(unit_raw):
-    unit = AREA_UNITS.get("".join((unit_raw or "").lower().split()))
+    if not isinstance(unit_raw, str):
+        return None
+    unit = AREA_UNITS.get("".join(unit_raw.lower().split()))
     return unit[0] if unit else None
 
 
 def area_to_m2(value, unit):
-    conversion = AREA_UNITS.get("".join((unit or "").lower().split()))
-    return round(value * conversion[1], 2) if value is not None and value > 0 and conversion else None
+    if not isinstance(unit, str) or value is None or isinstance(value, bool):
+        return None
+    conversion = AREA_UNITS.get("".join(unit.lower().split()))
+    if not conversion or not 0 < value < 10**10:
+        return None
+    # total_area NUMERIC(12,2). Маленькая площадь может округлиться в ноль.
+    area = round(value * conversion[1], 2)
+    return area if 0 < area < 10**10 else None
 
 
 def now_dt():
     return datetime.now().astimezone()
+
+
+def publication_timestamp(value):
+    """Дата на площадке относится к томскому календарю независимо от настроек сервера."""
+    if isinstance(value, str):
+        try:
+            value = date.fromisoformat(value.strip())
+        except ValueError:
+            return None
+    if isinstance(value, date):
+        return datetime.combine(value, datetime.min.time(), tzinfo=TOMSK_TIMEZONE)
+    return None
 
 
 def price_terms(record):
@@ -148,9 +158,52 @@ def price_terms(record):
         record.get("price_basis") or "total",
         record.get("rent_period") if is_rent else None,
         round(float(rate), 2) if rate is not None else None,
-        (record.get("source_price_per_m2_rent_period") or record.get("rent_period"))
+        record.get("source_price_per_m2_rent_period", record.get("rent_period"))
         if rate is not None and is_rent else None,
     )
+
+
+_PRICE_PERIODS = {
+    "": None, "/мес.": "month", "/мес": "month", "вмесяц": "month",
+    "замесяц": "month", "/месяц": "month", "вмес.": "month", "вмес": "month",
+    "замес.": "month", "замес": "month", "вгод": "year", "загод": "year",
+    "/год": "year", "/г.": "year",
+}
+_PRICE_AREAS = {
+    prefix + unit: factor
+    for factor, units in ((1, ("кв.м.", "кв.м", "м^2", "м²", "м2")),
+                          (100, ("сотку", "сотка", "сот.", "сот")),
+                          (10000, ("гектар", "га")))
+    for unit in units for prefix in ("за", "/")
+}
+# Длинные пометки идут первыми. «Плюс НДС» тоже заканчивается на «с НДС».
+_VAT_SUFFIXES = sorted((
+    "сндс", "безндс", "+ндс", "плюсндс", "включаяндс", "невключаяндс", "вт.ч.ндс",
+    "сучетомндс", "безучетандс", "ндсвключен", "ндсневключен", "ндснеоблагается",
+), key=len, reverse=True)
+
+
+def without_vat_rate(text):
+    """В тексте нижнего регистра «ндс 5% включён» и «ндс включён» равнозначны."""
+    if "ндс" not in text or "%" not in text:
+        return text
+    parts = text.split("ндс")
+    for index in range(1, len(parts)):
+        rate, percent, rest = parts[index].lstrip().partition("%")
+        rate = rate.rstrip()
+        if percent and len(rate) <= 2 and rate.isascii() and rate.isdigit():
+            parts[index] = " " + rest
+    return "ндс".join(parts)
+
+
+def _price_units(units):
+    """Отделяем только явную пометку НДС в конце ценового блока."""
+    units = "".join(without_vat_rate(units).split()).replace("ё", "е")
+    if "ндс" in units:
+        for suffix in _VAT_SUFFIXES:
+            if units.endswith(suffix):
+                return units[:-len(suffix)].removesuffix(",")
+    return units
 
 
 def parse_price(text):
@@ -158,51 +211,65 @@ def parse_price(text):
     value, units = _number_and_unit(text)
     if value is None or value < 0:
         return {}
-    units = "".join(units.split())
+    units = _price_units(units)
     multiplier = 1
-    for currency, factor in (("тыс.руб.", 1000), ("т.р.", 1000), ("руб.", 1), ("руб", 1), ("₽", 1)):
-        if units.startswith(currency):
-            units = units[len(currency):]
+    for scale, factor in (("млн", 1000000), ("тыс", 1000)):
+        if units.startswith(scale):
+            units = units[len(scale):].removeprefix(".")
             multiplier = factor
             break
+    if multiplier == 1 and units.startswith("т.р."):
+        units, multiplier = units[4:], 1000
     else:
-        return {}
-    basis = "total"
-    for token in ("закв.м.", "/кв.м.", "закв.м", "/кв.м",
-                  "зам^2", "/м^2", "зам²", "/м²", "зам2", "/м2"):
-        if units.startswith(token):
-            basis = "per_sqm"
-            units = units[len(token):]
-            break
-    if basis == "total":
-        for token in ("засотку", "/сотку", "/сотка", "засот.", "/сот.", "засот", "/сот"):
-            if units.startswith(token):
-                basis = "per_sqm"
-                units = units[len(token):]
-                multiplier /= 100
+        for currency in ("руб.", "рублей", "рубля", "рубль", "руб", "₽", "р."):
+            if units.startswith(currency):
+                units = units[len(currency):]
                 break
-    periods = {"": None, "/мес.": "month", "/мес": "month",
-               "вмесяц": "month", "замесяц": "month", "/месяц": "month",
-               "вмес.": "month", "вмес": "month", "замес.": "month", "замес": "month",
-               "вгод": "year", "загод": "year", "/год": "year", "/г.": "year"}
-    if basis == "total" and units in ("завсё", "завсе"):
+        else:
+            return {}
+
+    # Площадка может поставить период до или после единицы площади.
+    basis = "total"
+    if units == "завсе":
         units = ""
-    if units not in periods:
+    if units not in _PRICE_PERIODS:
+        for token, area in _PRICE_AREAS.items():
+            if units.startswith(token) and units[len(token):] in _PRICE_PERIODS:
+                units = units[len(token):]
+            elif units.endswith(token) and units[:-len(token)] in _PRICE_PERIODS:
+                units = units[:-len(token)]
+            else:
+                continue
+            basis = "per_sqm"
+            multiplier /= area
+            break
+        else:
+            return {}
+    amount = value * multiplier
+    if not isfinite(amount):
         return {}
-    return {"price": round(value * multiplier, 2), "price_basis": basis,
-            "rent_period": periods[units]}
+    return {"price": round(amount, 2), "price_basis": basis, "rent_period": _PRICE_PERIODS[units]}
 
 
 def parse_price_block(text):
     main, _, remainder = text.partition("(")
     price = parse_price(main)
-    rate = parse_price(remainder.partition(")")[0])
-    if rate.get("price_basis") == "per_sqm":
-        if not price:
-            return rate
-        if price["price_basis"] == "total":
+    # Ставка в скобках не заменяет нераспознанную основную цену.
+    if price.get("price_basis") != "total":
+        return price
+    while remainder:
+        label, close, rest = remainder.partition(")")
+        if not close:
+            break
+        rate = parse_price(label)
+        if rate.get("price_basis") == "per_sqm":
             price.update(source_price_per_m2=rate["price"],
                          source_price_per_m2_rent_period=rate["rent_period"])
+            break
+        # Между суммой и ставкой может быть отдельная скобка с НДС.
+        if "ндс" not in label.casefold() or not rest.lstrip().startswith("("):
+            break
+        remainder = rest.lstrip()[1:]
     return price
 
 
@@ -215,6 +282,10 @@ def _is_house_token(token):
 def _split_street_house(value):
     """Отделяем номер дома вместе с корпусом/строением от названия улицы."""
     tokens = sanitize_text(value).split()
+    for index, word in enumerate(tokens):
+        marker, dot, number = word.partition(".")
+        if dot and marker.casefold() in ("д", "дом") and _is_house_token(number):
+            tokens[index] = number
     while tokens and tokens[0].lower() in STREET_TYPE_WORDS:
         tokens.pop(0)
     if not tokens:
@@ -234,11 +305,14 @@ def _split_street_house(value):
     suffix = tokens[suffix_index:]
     tokens = tokens[:suffix_index]
     house = None
-    if _is_house_token(tokens[-1]):
+    if (len(tokens) >= 2 and len(tokens[-1]) == 1 and tokens[-1].isalpha()
+            and tokens[-2].isdigit()):
+        tokens[-2:] = [tokens[-2] + tokens[-1]]
+    if _is_house_token(tokens[-1]) and not tokens[-1].lower().endswith(("-я", "-й", "-е")):
         house = tokens.pop().strip(",.;")
     if house and suffix:
         house = " ".join([house, *suffix])
-    if house and tokens and tokens[-1].lower() in ("д.", "дом"):
+    if house and tokens and tokens[-1].lower() in ("д.", "дом", "дом."):
         tokens.pop()
     street = sanitize_text(" ".join(tokens)).strip(" ,.;")
     if not street or street.lower() in STREET_TYPE_WORDS:
@@ -257,6 +331,8 @@ def _skip_address_chunk(value):
         return True
     if lower.endswith((" область", " район", " край")):
         return True
+    if lower.startswith(("р-н ", "район ")) or lower.endswith(" обл."):
+        return True
     if lower.strip(" .") in KNOWN_CITIES:
         return True
     if lower.startswith(NON_STREET_PREFIXES):
@@ -266,13 +342,28 @@ def _skip_address_chunk(value):
 
 def split_address(value):
     """Улица и дом из адреса, в том числе с посёлком, скобками и «стр»."""
-    address = sanitize_text(value)
+    address = clean(value)
     if not address:
         return None, None
-    chunks = (address.replace("(", "\n").replace(")", "\n")
-              .replace(";", "\n").replace(",", "\n").split("\n"))
+    chunks = []
+    for part in address.split(","):
+        chunk = clean(part)
+        # Корпус или строение могут быть отдельным компонентом после номера дома.
+        if chunks and chunk.casefold().startswith(("стр.", "стр ", "строение ", "корп.", "корп ", "корпус ")):
+            if _split_street_house(chunks[-1])[1]:
+                chunks[-1] += " " + chunk
+                continue
+        chunks.append(chunk)
+    chunks = "\n".join(chunks).replace("(", "\n").replace(")", "\n").replace(";", "\n").split("\n")
     street, house = None, None
     for chunk in chunks:
+        chunk = clean(chunk)
+        prefix, explicit = street_parts(chunk)
+        marked = bool(explicit and (not prefix or locality(prefix) or is_cheremoshniki(prefix)))
+        if marked:
+            chunk = explicit
+        if not chunk or is_zone(chunk) or chunk.casefold() in PLACEHOLDERS:
+            continue
         if _settlement_from_chunk(chunk):
             tokens = sanitize_text(chunk).split()
             if len(tokens) > 1 and _is_house_token(tokens[-1]):
@@ -281,12 +372,14 @@ def split_address(value):
         if _skip_address_chunk(chunk):
             continue
         candidate_street, candidate_house = _split_street_house(chunk)
-        if candidate_street:
+        words = chunk.casefold().split()
+        has_street_type = words[0] in STREET_TYPE_WORDS or words[-1] in STREET_TYPE_WORDS
+        if candidate_street and (marked or has_street_type or candidate_house):
             street = candidate_street
             if candidate_house:
                 house = candidate_house
                 break
-        elif candidate_house:
+        elif candidate_house and not candidate_street:
             house = candidate_house
             break
     return street, house
@@ -310,13 +403,18 @@ def _settlement_from_chunk(value):
     text = sanitize_text(value)
     if not text:
         return None
-    lower = text.lower()
-    for prefix, canonical in SETTLEMENT_PREFIXES:
-        if lower.startswith(prefix):
-            name = _settlement_name(text[len(prefix):])
-            if name:
-                return f"{canonical} {name}"
-    return KNOWN_CITIES.get(lower.strip(" ."))
+    prefix, street = street_parts(text)
+    if street:
+        text = prefix
+    parsed = locality(text)
+    if parsed == TOMSK_CITY:
+        return parsed
+    if parsed:
+        kind, _, remainder = parsed.partition(" ")
+        name = _settlement_name(remainder)
+        if name:
+            return TOMSK_CITY if kind == "г." and name.casefold() == "томск" else f"{kind} {name}"
+    return None
 
 
 def settlement_from_address(value):
@@ -325,16 +423,22 @@ def settlement_from_address(value):
     if not address:
         return None
     chunks = address.replace("(", ",").replace(")", ",").replace(";", ",").split(",")
-    for chunk in chunks:
-        settlement = _settlement_from_chunk(chunk)
-        if settlement:
-            return settlement
-    return None
+    settlements = {name.casefold(): name for chunk in chunks if (name := _settlement_from_chunk(chunk))}
+    return next(iter(settlements.values())) if len(settlements) == 1 else None
 
 
 
 class SourceError(Exception):
     """Ожидаемая ошибка настройки, сети или формата ответа."""
+
+
+class SourcePaused(SourceError):
+    """Обход площадки остановлен до следующего запуска."""
+
+
+def listing_pages(max_pages, start=1):
+    """В полном сборе конец выдачи определяет сама площадка."""
+    return count(start) if max_pages is None else range(start, start + max_pages)
 
 
 def operations(operation):
@@ -354,16 +458,26 @@ def new_listing(source, ext_id, url, operation, *, checked_at=None):
     }
 
 
-def normalize_listing(record):
+def normalize_listing(record, *, independent_rate=False):
+    normalize_fields(record)
+    if '_address_review' not in record:
+        record['_address_review'] = address_review(record)
+    record.update(validated_address(record))
+    if "latitude" in record or "longitude" in record:
+        record["latitude"], record["longitude"] = coordinate_pair(record.get("latitude"), record.get("longitude"))
+        if record.get("source") == RU09_SOURCE and (record["latitude"], record["longitude"]) == (0, 0):
+            record["latitude"] = record["longitude"] = None
+    if "wall_material" in record:
+        record["wall_material"] = wall_material(record["wall_material"], strict=True)
     raw_type = sanitize_text(record.get("object_type_raw"))
-    record["object_type"] = OBJECT_TYPES.get(raw_type.lower(), raw_type or None)
+    record["object_type"] = normalize_object_type(raw_type, record.get("object_view"))
     area = area_to_m2(to_float(record.get("area_raw")), record.get("area_unit_raw"))
     record["area_m2"] = area
     record["price_per_m2"] = None
     record.setdefault("source_price_per_m2", None)
     record.setdefault("source_price_per_m2_rent_period", None)
     total = record.get("price")
-    if record.get("price_basis") == "per_sqm" and total is not None:
+    if not independent_rate and record.get("price_basis") == "per_sqm" and total is not None:
         record["source_price_per_m2"] = total
         record["source_price_per_m2_rent_period"] = record.get("rent_period")
     if area and isfinite(area) and record.get("price_basis") == "total" and total is not None and total >= 0:
@@ -373,7 +487,7 @@ def normalize_listing(record):
     if record.get("operation_kind") != "rent":
         record["rent_period"] = None
         record["source_price_per_m2_rent_period"] = None
-    elif record["source_price_per_m2"] is not None and record["source_price_per_m2_rent_period"] is None:
+    elif not independent_rate and record["source_price_per_m2"] is not None and record["source_price_per_m2_rent_period"] is None:
         record["source_price_per_m2_rent_period"] = record.get("rent_period")
     return record
 
@@ -384,6 +498,8 @@ def address_fields(address):
     settlement = settlement_from_address(address)
     parts = [part.strip() for part in address.split(",")]
     region = next((part for part in parts if part.lower().endswith(" область")), None)
+    if not region and any(part.casefold().rstrip(".") == "томская обл" for part in parts):
+        region = "Томская область"
     if not region and settlement in KNOWN_CITIES.values():
         region = "Томская область"
     district = next((part for part in parts if part.lower().endswith(" район")), None)

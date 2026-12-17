@@ -1,0 +1,22 @@
+{
+  "scanned": 359,
+  "candidates": 1,
+  "changes": [
+    {
+      "id_market_deal": 2807,
+      "external_obj_id": "328822003",
+      "link_url": "https://tomsk.cian.ru/rent/commercial/328822003/",
+      "operation_kind": "rent",
+      "source": "Циан",
+      "raw": "Типовой ремонт",
+      "normalized": null,
+      "file": "C:\\SharedFiles\\REMA\\Parser\\logs\\cian-pages\\rent_commercial_328822003.html"
+    }
+  ],
+  "rawValues": [
+    {
+      "value": "Типовой ремонт",
+      "count": 1
+    }
+  ]
+}

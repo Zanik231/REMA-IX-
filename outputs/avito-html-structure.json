@@ -1,0 +1,380 @@
+{
+  "path": "C:\\SharedFiles\\REMA\\Parser\\avito_html\\commercial_sale\\Продам торговое помещение, 60.5 м² в Томске _ Продажа коммерческой недвижимости в Томске _ Авито (8453328862).htm",
+  "params": [
+    "Вход : с улицы",
+    "Отдельный вход : есть",
+    "Общая площадь : 60.5 м²",
+    "Этаж : 1",
+    "Отделка : офисная",
+    "Мощность электросети : 15 кВт",
+    "Тип сделки : продажа",
+    "Тип здания : жилой дом",
+    "Парковка : в здании"
+  ],
+  "dates": [
+    {
+      "tag": "span",
+      "marker": "item-view/item-date",
+      "text": "· 19 ноября в 17:40",
+      "attrs": {}
+    }
+  ],
+  "gallery": [
+    {
+      "tag": "div",
+      "marker": "item-view/main-gallery",
+      "text": "",
+      "attrs": {}
+    },
+    {
+      "tag": "div",
+      "marker": "card-gallery/skeleton",
+      "text": "",
+      "attrs": {}
+    },
+    {
+      "tag": "div",
+      "marker": "card-gallery/skeleton",
+      "text": "",
+      "attrs": {}
+    },
+    {
+      "tag": "div",
+      "marker": "card-gallery/skeleton",
+      "text": "",
+      "attrs": {}
+    },
+    {
+      "tag": "div",
+      "marker": "card-gallery/skeleton",
+      "text": "",
+      "attrs": {}
+    },
+    {
+      "tag": "div",
+      "marker": "card-gallery/skeleton",
+      "text": "",
+      "attrs": {}
+    },
+    {
+      "tag": "div",
+      "marker": "card-gallery/skeleton",
+      "text": "",
+      "attrs": {}
+    },
+    {
+      "tag": "div",
+      "marker": "card-gallery/skeleton",
+      "text": "",
+      "attrs": {}
+    },
+    {
+      "tag": "div",
+      "marker": "card-gallery/skeleton",
+      "text": "",
+      "attrs": {}
+    },
+    {
+      "tag": "div",
+      "marker": "card-gallery/skeleton",
+      "text": "",
+      "attrs": {}
+    },
+    {
+      "tag": "div",
+      "marker": "card-gallery/skeleton",
+      "text": "",
+      "attrs": {}
+    },
+    {
+      "tag": "div",
+      "marker": "card-gallery/skeleton",
+      "text": "",
+      "attrs": {}
+    },
+    {
+      "tag": "div",
+      "marker": "card-gallery/skeleton",
+      "text": "",
+      "attrs": {}
+    },
+    {
+      "tag": "div",
+      "marker": "card-gallery/skeleton",
+      "text": "",
+      "attrs": {}
+    },
+    {
+      "tag": "div",
+      "marker": "card-gallery/skeleton",
+      "text": "",
+      "attrs": {}
+    }
+  ],
+  "itemKeys": [
+    "abFeatures",
+    "address",
+    "appIndexingUrls",
+    "autoInfo",
+    "autoPublish",
+    "autotekaTeaser",
+    "badgeBar",
+    "badgeBarLight",
+    "banners",
+    "bodyCondition",
+    "brandEntrypoint",
+    "breadcrumbs",
+    "bundle",
+    "carMarketPrice",
+    "cardPriceBadge",
+    "category",
+    "categoryId",
+    "comparison",
+    "conditionParams",
+    "countryConfig",
+    "cvAccessStatus",
+    "delivery",
+    "deliveryInfo",
+    "description",
+    "descriptionHtml",
+    "developerUrl",
+    "developmentInfo",
+    "developmentOffers",
+    "disclaimer",
+    "discounts",
+    "employeeCvInfo",
+    "externalId",
+    "favoritesTotal",
+    "finishTime",
+    "flags",
+    "formattedPrice",
+    "geo",
+    "hasProblemStatus",
+    "hasWysiwyg",
+    "hotel",
+    "houseCatalogPageUrl",
+    "houseParams",
+    "id",
+    "imageUrls",
+    "images",
+    "isActive",
+    "isArchived",
+    "isBlocked",
+    "isClosed",
+    "isCrossborder",
+    "isDeleted",
+    "isDigitalGoods",
+    "isExpired",
+    "isFavorite",
+    "isFavoritesAdded",
+    "isFeesWaiting",
+    "isFinished",
+    "isFreightRecommendationView",
+    "isFreightToggleEnable",
+    "isInModeration",
+    "isItemActiveOrUserHasAccess",
+    "isNewDevelopmentsPromo",
+    "isNoAdsAuto",
+    "isRejected",
+    "isShopIsApproved",
+    "isShouldShowAdsPriceBanner",
+    "isShowBigDeal",
+    "isShowShopItemsSimilar",
+    "isShowShopLink",
+    "isShowShopShowPromoBlock",
+    "leasingCalculator",
+    "listingImage",
+    "listingImageUrl",
+    "location",
+    "locationId",
+    "media",
+    "microCategoryId",
+    "moderation",
+    "mortgageBroker",
+    "mortgageBuyButton",
+    "mortgageTeaser",
+    "phone",
+    "popularItemInfo",
+    "price",
+    "priceHint",
+    "priceList",
+    "realtyImv",
+    "realtyLayoutUrls",
+    "rentTermsParams",
+    "rootCategoryId",
+    "rootCategorySlug",
+    "rulesParams",
+    "searchLocation",
+    "seller",
+    "sellerBadgeBar",
+    "sellerProfileGallerySlide",
+    "seo",
+    "serviceBooking",
+    "serviceEducation",
+    "shop",
+    "shortTermRent",
+    "sortFormatedDate",
+    "sparePart",
+    "sparePartsCost",
+    "specialProjectId",
+    "statusId",
+    "tiresConditionParams",
+    "title",
+    "url",
+    "userId",
+    "vacancyParams",
+    "vehicleType",
+    "video"
+  ],
+  "itemData": {
+    "address": "Томская обл., Томск, Студенческая ул., 43",
+    "conditionParams": {
+      "data": {
+        "config": {
+          "isTwoColonGalleryAndParamLayout": false,
+          "oneColon": false,
+          "showResumeActions": false
+        },
+        "items": [],
+        "title": ""
+      }
+    },
+    "houseParams": {
+      "data": {
+        "config": {
+          "isTwoColonGalleryAndParamLayout": false,
+          "oneColon": false,
+          "showResumeActions": false
+        },
+        "items": [
+          {
+            "attributeId": 118816,
+            "description": "жилой дом",
+            "title": "Тип здания"
+          },
+          {
+            "attributeId": 118584,
+            "description": "в здании",
+            "title": "Парковка"
+          }
+        ],
+        "title": "О здании"
+      }
+    },
+    "imageUrls": [
+      {
+        "1280x960": "https://60.img.avito.st/image/1/1.h8VSxba4KyxkcqkhUM_4wlZlKSrsZKk6ZGkpLuJsIybk.OqjNkaVFfutpT02zn7JjC_zQyIL5KYy9RRIjfpHSARA",
+        "150x110": "https://60.img.avito.st/image/1/1.h8VSxba1KyxIZPUvUM_4wlZlKSzsboUsOGcpLg.SpJQ3kV0WRReDm1XaVbqG2Lor30rwQj3JQdBYEbqaaM",
+        "640x480": "https://60.img.avito.st/image/1/1.h8VSxba4KyxkbOkpUM_4wlZlKSrsZKkkJGEpLuJsIybk.6kgqVbycMgN4heoYVsdD6x7Qb8mRNNfW7HzyRJtbJfM",
+        "75x55": "https://60.img.avito.st/image/1/1.h8VSxba3KyxyZ0eaTbfFnOdmKybs8ChA5GY.Mj67Zh3FXsbFZPeNj8VZeXgIOJw6JIL3TskjExBlGv0"
+      },
+      {
+        "1280x960": "https://c90.img.avito.st/image/1/1.Uuvxgba4_gLHNnwP2cQ17fUh_ARPIHwUxy38AEEo9ghH.hVAXC1-bADD9NkBz8uSHbnbo9kmIhpUejEGXxk1S6Ms",
+        "150x110": "https://c90.img.avito.st/image/1/1.Uuvxgba1_gLrICAB2cQ17fUh_AJPKlACmyP8AA.p7eLvdT2Tt4PqTMUKoaYupYVK0z71aN7PRoVv-3C6So",
+        "640x480": "https://c90.img.avito.st/image/1/1.Uuvxgba4_gLHKDwH2cQ17fUh_ARPIHwKhyX8AEEo9ghH.NHNVaeARmmebsmtrJbWWAzqIquS7FcLSsTNBvbDaiDQ",
+        "75x55": "https://c90.img.avito.st/image/1/1.Uuvxgba3_gLRI5KeoesRskQi_ghPtP1uRyI.xuMDLo1XrLOIz5DjQw7Iz5Uaw486W7i4J8mDU8hDZx8"
+      },
+      {
+        "1280x960": "https://30.img.avito.st/image/1/1.rzBJb7a4A9l_2IHUGyG3S07PAd_3zoHPf8MB2_nGC9P_.7a3rSbcSxabo0BNz_gGL5fXtJaWmF5m-AQ_3yg28nfM?cqp=2.YN7dHnrK-mhyvtTBpyubvaFoUVdTM3W7BFy5YaeXzZ_Q2glMrBb_s4irqaJhHlfJPgeDGUqVXQ==",
+        "150x110": "https://30.img.avito.st/image/1/1.rzBJb7a1A9lTzt3aGyG3S07PAdn3xK3ZI80B2w.kfGT03Synzzh_Exm3slFJQmXZhDK9cgXDGvmzy3I3_Q?cqp=2.witJ_9ruLwDSj5iyxDfIyKfOgywKDU9LHdLe2LHkHEOLAhAjt4yHodUeQJI5n_LgBW1k9C9jnn7QyCDSfFaZ",
+        "640x480": "https://30.img.avito.st/image/1/1.rzBJb7a4A9l_xsHcGyG3S07PAd_3zoHRP8sB2_nGC9P_.sG4d7VSR5HGuh2Es_ByMIY21OkQ1OPExTUOgh9P4c0E?cqp=2.YN7dHnrK-mhyvtTBpyubvaFoUVdTM3W7BFy5YaeXzZ_Q2glMrBb_s4irqaJhHlfJPgeDGUqVXQ==",
+        "75x55": "https://30.img.avito.st/image/1/1.rzBJb7a3A9lpzW8_EnqRavzMA9P3WgC1_8w.Fih98O-QenUuVoHhmzkWAbatnt96e74rcfQDM_R0LUw?cqp=2.witJ_9ruLwDSj5iyxDfIyKfOgywKDU9LHdLe2LHkHEOLAhAjt4yHodUeQJI5n_LgBW1k9C9jnn7QyCDSfFaZ"
+      },
+      {
+        "1280x960": "https://c60.img.avito.st/image/1/1.WRSnlba49f2RInfwmchPb6A19_sZNHfrkTn3_xc8_fcR.eCD85lvKEl93Pfl7oTcNBnRw8rosi-NxycFXA9vZvLs",
+        "150x110": "https://c60.img.avito.st/image/1/1.WRSnlba19f29NCv-mchPb6A19_0ZPlv9zTf3_w.Y-W8RazzCT-c-j6xy575yMhzBYsPgRh4q_b-vMGSWPo",
+        "640x480": "https://c60.img.avito.st/image/1/1.WRSnlba49f2RPDf4mchPb6A19_sZNHf10TH3_xc8_fcR.uTG8o07w6m90dwsSty4egKqGMOq7ut-QjA4HgEuJ-vQ",
+        "75x55": "https://c60.img.avito.st/image/1/1.WRSnlba39f2HN5l3745nThI29fcZoPaRETY.hENxhaqi1zl2f4f2YYV4XRn7DN6isvOfVqS0x-hkLPc"
+      },
+      {
+        "1280x960": "https://c90.img.avito.st/image/1/1.Il12u7a4jrRADAy5PsNJOXEbjLLIGgyiQBeMtsYShr7A.Bog5-OE_iVX6orKanpnItR6uDXP29Cw6wHpavEoE2Ww",
+        "150x110": "https://c90.img.avito.st/image/1/1.Il12u7a1jrRsGlC3PsNJOXEbjLTIECC0HBmMtg.W8P1l8xQDRqeUBFVxFhztV3hWtolhh-NicrI1qN1oB8",
+        "640x480": "https://c90.img.avito.st/image/1/1.Il12u7a4jrRAEkyxPsNJOXEbjLLIGgy8AB-MtsYShr7A.YTqMF_L_PsWWE3YhiDiSo_vqNaFLwHy0MJaNPtPl-08",
+        "75x55": "https://c90.img.avito.st/image/1/1.Il12u7a3jrRWGeJIG90DB8MYjr7Ijo3YwBg.GHlwcm6G58IcWUo4a2OVnCXvF2lNfoxkOSOgcQGNqeI"
+      },
+      {
+        "1280x960": "https://c90.img.avito.st/image/1/1.iA9t1ba4JOZbYqbrcc-zdmp1JuDTdKbwW3km5N18LOzb.8ET5V8hiVMWXFUItbqDyJDOMmz5W78tb-kdmfjfGOzI",
+        "150x110": "https://c90.img.avito.st/image/1/1.iA9t1ba1JOZ3dPrlcc-zdmp1JubTformB3cm5A.Kuhl7YqF3a2hTcTZ0Dqshcjg8jyZ4CtPrk32dw8beDM",
+        "640x480": "https://c90.img.avito.st/image/1/1.iA9t1ba4JOZbfObjcc-zdmp1JuDTdKbuG3Em5N18LOzb.5M2QiwdVY53g6pcDajm0xLZStf25Uijv-ZnVTy9usAk",
+        "75x55": "https://c90.img.avito.st/image/1/1.iA9t1ba3JOZNd0hOYuO0Vdh2JOzT4CeK23Y.WkyvD5Q-8o_gORRq1DbeaEDDjE1m_ildasQ_QwkoVJk"
+      }
+    ],
+    "images": [
+      58364406362,
+      58365393295,
+      58133502834,
+      58133520260,
+      58132575999,
+      58135326293,
+      58134343856
+    ],
+    "listingImage": 58364406362,
+    "listingImageUrl": "https://60.img.avito.st/image/1/1.h8VSxba4KyxkbOkpUM_4wlZlKSrsZKkkJGEpLuJsIybk.6kgqVbycMgN4heoYVsdD6x7Qb8mRNNfW7HzyRJtbJfM",
+    "location": {
+      "coords": {
+        "lat": 56.48466,
+        "lng": 84.948179,
+        "zoom": 16
+      },
+      "name": "Томск",
+      "slug": "tomsk"
+    },
+    "locationId": 657600,
+    "rentTermsParams": {
+      "data": {
+        "config": {
+          "isTwoColonGalleryAndParamLayout": false,
+          "oneColon": false,
+          "showResumeActions": false
+        },
+        "items": [],
+        "title": ""
+      }
+    },
+    "rulesParams": {
+      "data": {
+        "config": {
+          "isTwoColonGalleryAndParamLayout": false,
+          "oneColon": false,
+          "showResumeActions": false
+        },
+        "items": [],
+        "title": ""
+      }
+    },
+    "searchLocation": [
+      {
+        "current": true,
+        "hasMetroMap": false,
+        "id": 657310,
+        "isRegion": true,
+        "metroMap": false,
+        "name": "Томская область",
+        "parentId": 621540
+      }
+    ],
+    "sortFormatedDate": "19 ноября в 17:40",
+    "tiresConditionParams": {
+      "data": {
+        "config": {
+          "isTwoColonGalleryAndParamLayout": false,
+          "oneColon": false,
+          "showResumeActions": false
+        },
+        "items": [],
+        "title": ""
+      }
+    },
+    "vacancyParams": {
+      "data": {
+        "config": {
+          "isTwoColonGalleryAndParamLayout": false,
+          "oneColon": false,
+          "showResumeActions": false
+        },
+        "items": [],
+        "title": ""
+      }
+    }
+  }
+}

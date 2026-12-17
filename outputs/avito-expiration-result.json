@@ -1,0 +1,142 @@
+{
+  "requested": 11,
+  "deactivated": 11,
+  "items": [
+    {
+      "id": "8453328862",
+      "status": 200,
+      "result": "deactivated",
+      "changed": 1
+    },
+    {
+      "id": "7888854186",
+      "status": 200,
+      "result": "deactivated",
+      "changed": 1
+    },
+    {
+      "id": "8423162594",
+      "status": 200,
+      "result": "deactivated",
+      "changed": 1
+    },
+    {
+      "id": "7837416931",
+      "status": 200,
+      "result": "deactivated",
+      "changed": 1
+    },
+    {
+      "id": "7920599946",
+      "status": 200,
+      "result": "deactivated",
+      "changed": 1
+    },
+    {
+      "id": "7920183874",
+      "status": 200,
+      "result": "deactivated",
+      "changed": 1
+    },
+    {
+      "id": "8423059266",
+      "status": 200,
+      "result": "deactivated",
+      "changed": 1
+    },
+    {
+      "id": "8401413244",
+      "status": 200,
+      "result": "deactivated",
+      "changed": 1
+    },
+    {
+      "id": "8056972552",
+      "status": 200,
+      "result": "deactivated",
+      "changed": 1
+    },
+    {
+      "id": "8422505181",
+      "status": 200,
+      "result": "deactivated",
+      "changed": 1
+    },
+    {
+      "id": "7856673917",
+      "status": 200,
+      "result": "deactivated",
+      "changed": 1
+    }
+  ],
+  "priceHistoryBefore": 4920,
+  "database": [
+    {
+      "id": "7837416931",
+      "active": false,
+      "status": "removed_confirmed",
+      "delistedAt": "2026-12-03 19:44:14.064210+07:00"
+    },
+    {
+      "id": "7856673917",
+      "active": false,
+      "status": "removed_confirmed",
+      "delistedAt": "2026-12-03 19:44:32.446649+07:00"
+    },
+    {
+      "id": "7888854186",
+      "active": false,
+      "status": "removed_confirmed",
+      "delistedAt": "2026-12-03 19:44:08.681731+07:00"
+    },
+    {
+      "id": "7920183874",
+      "active": false,
+      "status": "removed_confirmed",
+      "delistedAt": "2026-12-03 19:44:19.309224+07:00"
+    },
+    {
+      "id": "7920599946",
+      "active": false,
+      "status": "removed_confirmed",
+      "delistedAt": "2026-12-03 19:44:16.698347+07:00"
+    },
+    {
+      "id": "8056972552",
+      "active": false,
+      "status": "removed_confirmed",
+      "delistedAt": "2026-12-03 19:44:27.264751+07:00"
+    },
+    {
+      "id": "8401413244",
+      "active": false,
+      "status": "removed_confirmed",
+      "delistedAt": "2026-12-03 19:44:24.661084+07:00"
+    },
+    {
+      "id": "8422505181",
+      "active": false,
+      "status": "removed_confirmed",
+      "delistedAt": "2026-12-03 19:44:29.837184+07:00"
+    },
+    {
+      "id": "8423059266",
+      "active": false,
+      "status": "removed_confirmed",
+      "delistedAt": "2026-12-03 19:44:21.954603+07:00"
+    },
+    {
+      "id": "8423162594",
+      "active": false,
+      "status": "removed_confirmed",
+      "delistedAt": "2026-12-03 19:44:11.427449+07:00"
+    },
+    {
+      "id": "8453328862",
+      "active": false,
+      "status": "removed_confirmed",
+      "delistedAt": "2026-12-03 19:44:05.957128+07:00"
+    }
+  ],
+  "priceHistoryAfter": 4920
+}

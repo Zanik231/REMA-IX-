@@ -480,3 +480,10 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+
+Parser/media/
+Parser/.avito-runtime/
+Parser/config/avito-firefox-profile/
+Parser/config/avito-firefox-desktop-profile/
+Parser/config/avito-firefox-cookies.json
+Parser/config/avito-chromium-profile/

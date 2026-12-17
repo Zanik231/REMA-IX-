@@ -1,0 +1,10 @@
+HTTP/1.1 200 OK
+Alt-Svc: h3=":443"; ma=2592000
+Cache-Control: no-store
+Cache-Control: no-store, no-cache, must-revalidate
+Content-Length: 87
+Content-Type: application/json
+Date: Wed, 02 Dec 2026 20:06:29 GMT
+Server: nginx/1.31.10
+Via: 1.1 Caddy
+

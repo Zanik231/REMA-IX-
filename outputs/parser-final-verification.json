@@ -1,0 +1,27 @@
+{
+  "renovation": {
+    "rows": 2875,
+    "raw": 916,
+    "normalized": 917,
+    "invalid": 0
+  },
+  "health": {
+    "status": "ok",
+    "database": "connected",
+    "marketSupplyCount": 2875,
+    "mediaDir": "/app/media"
+  },
+  "avitoPhotos": {
+    "count": 6,
+    "allReadableViaWebsite": true,
+    "urls": [
+      "/media/avito/62/8453328862/photo-01.webp",
+      "/media/avito/62/8453328862/photo-02.webp",
+      "/media/avito/62/8453328862/photo-03.webp",
+      "/media/avito/62/8453328862/photo-04.webp",
+      "/media/avito/62/8453328862/photo-05.webp",
+      "/media/avito/62/8453328862/photo-06.webp"
+    ]
+  },
+  "testDatabaseRemoved": true
+}

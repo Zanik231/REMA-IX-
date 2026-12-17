@@ -1,0 +1,345 @@
+/* ==== Лимит активных устройств (модалка из /js/auth-client.js) ====
+   Стили лежат отдельным файлом, потому что модалка вызывается и на страницах,
+   где account.js не подключён (login.html, auth/link, каталог).
+   Файл подключается из auth-client.js и работает на любой странице. */
+
+#ls-device-limit-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  overflow-y: auto;
+  background: rgb(9 22 45 / 62%);
+  backdrop-filter: blur(7px);
+  animation: ls-modal-fade 0.18s ease-out both;
+}
+
+body:has(#ls-device-limit-modal) {
+  overflow: hidden;
+}
+
+#ls-device-limit-modal [hidden] {
+  display: none;
+}
+
+#ls-device-limit-modal .ls-modal-card {
+  position: relative;
+  width: min(560px, 100%);
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+  padding: 26px 26px 22px;
+  border: 1px solid var(--border, #dce7f6);
+  border-radius: 24px;
+  background: var(--surface, #fff);
+  color: var(--text, #253a5f);
+  box-shadow:
+    0 30px 80px rgb(10 32 74 / 32%),
+    0 2px 0 rgb(255 255 255 / 60%) inset;
+  font-family: Inter, "Segoe UI", sans-serif;
+  animation: ls-modal-pop 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+#ls-device-limit-modal .ls-modal-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 4px;
+  border-radius: 24px 24px 0 0;
+  background: linear-gradient(90deg, #235de2, #4f9bff 55%, #9ac8ff);
+}
+
+#ls-device-limit-modal .ls-modal-card h3 {
+  margin: 6px 0 10px;
+  color: var(--title, #14284d);
+  font-size: 21px;
+  font-weight: 800;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+}
+
+#ls-device-limit-modal .ls-modal-desc {
+  margin: 0 0 18px;
+  color: var(--muted, #536985);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+#ls-device-limit-modal .ls-modal-error {
+  margin: 0 0 14px;
+  padding: 10px 13px;
+  border: 1px solid #f3c3ce;
+  border-radius: 12px;
+  background: #fdecef;
+  color: #a92d47;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+#ls-device-limit-modal .ls-modal-empty {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px dashed var(--border, #cfdcf1);
+  border-radius: 12px;
+  color: var(--muted, #536985);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+#ls-device-limit-modal .ls-device-badge {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--blue-pale, #edf4ff);
+  color: var(--blue-dark, #1645b5);
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
+#ls-device-limit-modal .ls-device-list {
+  display: grid;
+  gap: 10px;
+  max-height: 46vh;
+  margin: 0 0 18px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+#ls-device-limit-modal .ls-device-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 13px 14px;
+  border: 1px solid var(--border, #dce7f6);
+  border-radius: 14px;
+  background: linear-gradient(180deg, #fff, #f6faff);
+  box-shadow: 0 2px 8px rgb(21 94 239 / 5%);
+  transition:
+    border-color 0.18s,
+    box-shadow 0.18s;
+}
+
+#ls-device-limit-modal .ls-device-item:hover {
+  border-color: var(--blue, #235de2);
+  box-shadow: 0 6px 18px rgb(21 94 239 / 12%);
+}
+
+#ls-device-limit-modal .ls-device-item > div {
+  min-width: 0;
+}
+
+#ls-device-limit-modal .ls-device-item strong {
+  display: block;
+  overflow: hidden;
+  color: var(--title, #14284d);
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#ls-device-limit-modal .ls-device-item small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted, #6a7f9c);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+
+#ls-device-limit-modal .ls-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border, #eef2f9);
+}
+
+#ls-device-limit-modal .ls-btn-primary,
+#ls-device-limit-modal .ls-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 9px 15px;
+  border-radius: 11px;
+  font: 700 13px/1.2 Inter, "Segoe UI", sans-serif;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    transform 0.15s,
+    box-shadow 0.15s,
+    background-color 0.15s,
+    border-color 0.15s;
+}
+
+#ls-device-limit-modal .ls-btn-primary {
+  border: 1px solid #2f6ce4;
+  background: linear-gradient(135deg, #4f9bff, #235de2 70%);
+  color: #fff;
+  box-shadow:
+    0 6px 14px rgb(35 93 226 / 22%),
+    inset 0 1px 0 rgb(255 255 255 / 35%);
+}
+
+#ls-device-limit-modal .ls-btn-primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #63a6ff, #1c50cc 70%);
+  box-shadow: 0 9px 20px rgb(35 93 226 / 30%);
+  transform: translateY(-1px);
+}
+
+#ls-device-limit-modal .ls-btn-primary:active:not(:disabled) {
+  transform: translateY(0) scale(0.985);
+}
+
+#ls-device-limit-modal .ls-btn-primary:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+#ls-device-limit-modal .ls-btn-secondary {
+  border: 1px solid var(--border, #c7d9f4);
+  background: transparent;
+  color: var(--title, #23436f);
+}
+
+#ls-device-limit-modal .ls-btn-secondary:hover {
+  border-color: var(--blue, #235de2);
+  background: var(--blue-pale, #edf4ff);
+  color: var(--blue-dark, #1645b5);
+}
+
+#ls-device-limit-modal :is(.ls-btn-primary, .ls-btn-secondary):focus-visible {
+  outline: 3px solid #8bb6f5;
+  outline-offset: 2px;
+}
+
+/* тёмная тема: каталог/кабинет ставят .dark на <html>, старые страницы — на <body> */
+:root.dark #ls-device-limit-modal .ls-modal-card,
+body.dark-theme #ls-device-limit-modal .ls-modal-card,
+body.dark #ls-device-limit-modal .ls-modal-card {
+  border-color: #354c70;
+  background: #172743;
+  color: #dce9ff;
+  box-shadow: 0 30px 80px rgb(0 0 0 / 55%);
+}
+
+:root.dark #ls-device-limit-modal .ls-device-item,
+body.dark-theme #ls-device-limit-modal .ls-device-item,
+body.dark #ls-device-limit-modal .ls-device-item {
+  border-color: #354c70;
+  background: linear-gradient(180deg, #1c3050, #172743);
+  box-shadow: none;
+}
+
+:root.dark #ls-device-limit-modal :is(.ls-modal-card h3, .ls-device-item strong),
+body.dark-theme #ls-device-limit-modal :is(.ls-modal-card h3, .ls-device-item strong),
+body.dark #ls-device-limit-modal :is(.ls-modal-card h3, .ls-device-item strong) {
+  color: #eaf2ff;
+}
+
+:root.dark #ls-device-limit-modal :is(.ls-modal-desc, .ls-device-item small),
+body.dark-theme #ls-device-limit-modal :is(.ls-modal-desc, .ls-device-item small),
+body.dark #ls-device-limit-modal :is(.ls-modal-desc, .ls-device-item small) {
+  color: #a6bad8;
+}
+
+:root.dark #ls-device-limit-modal .ls-modal-actions,
+body.dark-theme #ls-device-limit-modal .ls-modal-actions,
+body.dark #ls-device-limit-modal .ls-modal-actions {
+  border-top-color: #2a3f5f;
+}
+
+:root.dark #ls-device-limit-modal .ls-btn-secondary,
+body.dark-theme #ls-device-limit-modal .ls-btn-secondary,
+body.dark #ls-device-limit-modal .ls-btn-secondary {
+  border-color: #3d587e;
+  color: #dce9ff;
+}
+
+:root.dark #ls-device-limit-modal .ls-btn-secondary:hover,
+body.dark-theme #ls-device-limit-modal .ls-btn-secondary:hover,
+body.dark #ls-device-limit-modal .ls-btn-secondary:hover {
+  border-color: #8bb6ff;
+  background: #203656;
+}
+
+@media (max-width: 520px) {
+  #ls-device-limit-modal {
+    padding: 12px;
+    align-items: end;
+  }
+
+  #ls-device-limit-modal .ls-modal-card {
+    width: 100%;
+    max-height: 92dvh;
+    padding: 22px 18px 18px;
+    border-radius: 22px;
+  }
+
+  #ls-device-limit-modal .ls-modal-card h3 {
+    font-size: 18.5px;
+  }
+
+  #ls-device-limit-modal .ls-device-item {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    padding: 12px;
+  }
+
+  #ls-device-limit-modal .ls-btn-primary {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  #ls-device-limit-modal .ls-modal-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #ls-device-limit-modal .ls-btn-secondary {
+    min-height: 44px;
+    padding-inline: 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #ls-device-limit-modal,
+  #ls-device-limit-modal .ls-modal-card {
+    animation: none;
+  }
+
+  #ls-device-limit-modal :is(.ls-btn-primary, .ls-btn-secondary) {
+    transition: none;
+  }
+
+  #ls-device-limit-modal .ls-btn-primary:hover:not(:disabled) {
+    transform: none;
+  }
+}
+
+@keyframes ls-modal-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ls-modal-pop {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}

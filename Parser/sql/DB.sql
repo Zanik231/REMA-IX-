@@ -7,6 +7,7 @@ DROP TABLE IF EXISTS description_ai_job;
 DROP TABLE IF EXISTS spec_market_deal CASCADE;
 DROP TABLE IF EXISTS spec_building CASCADE;
 DROP TABLE IF EXISTS spec_land CASCADE;
+DROP TABLE IF EXISTS listing_price_review CASCADE;
 DROP TABLE IF EXISTS price_history CASCADE;
 DROP TABLE IF EXISTS object_rooms CASCADE;
 DROP TABLE IF EXISTS market_supply CASCADE;
@@ -176,6 +177,13 @@ CREATE TABLE market_supply (
     UNIQUE (id_source, external_obj_id)
 );
 
+-- Межплощадочные связи без удаления исходных карточек.
+ALTER TABLE market_supply
+    ADD COLUMN dedup_group_id BIGINT REFERENCES market_supply(id_supply) ON DELETE SET NULL,
+    ADD COLUMN dedup_reason TEXT;
+CREATE INDEX market_supply_dedup_group_idx ON market_supply(dedup_group_id)
+    WHERE dedup_group_id IS NOT NULL;
+
 -- 15. Внутренние помещения и покомнатные площади
 CREATE TABLE object_rooms (
     id_room BIGSERIAL PRIMARY KEY,
@@ -196,6 +204,9 @@ CREATE TABLE price_history (
     source_price_per_m2 NUMERIC(15,2) CHECK (source_price_per_m2 >= 0),
     source_price_per_m2_rent_period TEXT CHECK (source_price_per_m2_rent_period IN ('month', 'year'))
 );
+
+CREATE INDEX idx_price_history_supply_date
+    ON price_history (id_supply, date_recording DESC NULLS LAST, id_history DESC);
 
 -- 17. Тех-характеристики земельных участков
 CREATE TABLE spec_land (
@@ -231,8 +242,8 @@ CREATE TABLE spec_market_deal (
     has_nds BOOLEAN DEFAULT NULL,
     is_gab BOOLEAN DEFAULT NULL,
     monthly_income NUMERIC(15,2) DEFAULT NULL,
-    renovation_state VARCHAR(150) DEFAULT NULL CONSTRAINT spec_market_deal_renovation_state_check
-        CHECK (renovation_state IN ('черновая отделка', 'требуется ремонт', 'в хорошем состоянии', 'в отличном состоянии')),
+    renovation_state TEXT DEFAULT NULL,
+    renovation_state_raw TEXT DEFAULT NULL,
     encumbrances_legal TEXT DEFAULT NULL
 );
 
@@ -260,7 +271,7 @@ INSERT INTO object_view (name) VALUES ('Жилая'), ('Коммерческая
 
 INSERT INTO object_type (id_view, name) VALUES 
 (1, 'Квартира'), (1, 'Коттедж'), (1, 'Дача'),
-    (2, 'Офис'), (2, 'Склад'), (2, 'Производство'), (2, 'Торговое'), (2, 'Нежилое'), (2, 'Не указано'),
+    (2, 'Офис'), (2, 'Склад'), (2, 'Производство'), (2, 'Торговля'), (2, 'Нежилое'), (2, 'Не указано'),
 (3, 'СНТ'), (3, 'ИЖС'), (3, 'Сельхозпашня');
 
 INSERT INTO room_type (name) VALUES ('Кухня'), ('Жилая комната'), ('Санузел'), ('Офисный кабинет'), ('Складская зона'), ('Офисы');
@@ -288,14 +299,14 @@ INSERT INTO region (name) VALUES ('Томская область') RETURNING id_
 
 -- 2. Районы и Округа (г. Томск отделен от Томского района!)
 INSERT INTO district_or_okrug (id_region, name) VALUES 
-(1, 'Городской округ г. Томск'), -- id = 1
-(1, 'Томский муниципальный район'), -- id = 2
-(1, 'Шегарский муниципальный район'); -- id = 3
+(1, 'Не указан'), -- Томск без уточнения внутригородского района
+(1, 'Томский район'), -- id = 2
+(1, 'Шегарский район'); -- id = 3
 -- 3. Населенные пункты (Строго привязаны к своим округам/районам)
 INSERT INTO settlement (id_district_or_okrug, name) VALUES
-(1, 'г. Томск'),        -- Находится в г.о. Томск (id = 1)
+(1, 'г.Томск'),         -- Район уточняется по адресу объекта
 (2, 'д. Кандинка'),    -- Находится в Томском районе (id = 2)
-(2, 'пос. Кисловка'),   -- Находится в Томском районе (id = 3)
+(2, 'д. Кисловка'),   -- Находится в Томском районе (id = 3)
 (3, 'с. Мельниково');   -- Находится в Шегарском районе (id = 4)
 
 COMMIT;

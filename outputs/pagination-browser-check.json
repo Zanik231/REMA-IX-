@@ -1,0 +1,36 @@
+{
+  "pagesChecked": [
+    {
+      "page": 1,
+      "disabled": true,
+      "style": [
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)",
+        "rgb(124, 186, 255)",
+        "0.5"
+      ]
+    },
+    {
+      "page": 2,
+      "disabled": true,
+      "style": [
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)",
+        "rgb(124, 186, 255)",
+        "0.5"
+      ]
+    },
+    {
+      "page": 3,
+      "disabled": true,
+      "style": [
+        "rgb(255, 255, 255)",
+        "rgb(255, 255, 255)",
+        "rgb(124, 186, 255)",
+        "0.5"
+      ]
+    }
+  ],
+  "javascriptErrors": [],
+  "productionDatabaseWrites": false
+}

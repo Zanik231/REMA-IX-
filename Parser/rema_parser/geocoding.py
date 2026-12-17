@@ -18,7 +18,7 @@ ADDRESS_QUERY = """
     SELECT a.id_address, a.house_number, a.latitude, a.longitude,
            concat_ws(', ', 'Россия', btrim(r.name), btrim(s.name),
                      btrim(a.street), btrim(a.house_number)) AS query,
-           a.geocode_query, a.geocode_status
+           a.geocode_query, a.geocode_status, r.name, s.name, a.street
     FROM address a
     JOIN settlement s USING (id_settlement)
     JOIN district_or_okrug d USING (id_district_or_okrug)
@@ -37,7 +37,35 @@ def _house(value):
     return ''.join(str(value or '').split()).casefold().replace('ё', 'е')
 
 
-def classify(payload, house_number):
+def _name(value):
+    return " ".join(str(value or "").casefold().replace("ё", "е").split()).strip(" .")
+
+
+def _street(value):
+    words = _name(value).split()
+    markers = {"улица", "ул", "переулок", "пер", "проспект", "пр-т", "пр-кт"}
+    if words and words[0].rstrip(".") in markers:
+        words.pop(0)
+    if words and words[-1].rstrip(".") in markers:
+        words.pop()
+    return " ".join(words)
+
+
+def _matches_address(result, expected):
+    # Высокая оценка Geoapify возможна и для одноимённой улицы в другом регионе.
+    region, settlement, street = map(_name, expected)
+    for prefix in ("г.", "с.", "д.", "пос.", "рп.", "пгт.", "город ", "село ", "деревня "):
+        if settlement.startswith(prefix):
+            settlement = settlement[len(prefix):].strip()
+            break
+    same_region = _name(result.get("state")) == region
+    if region == "томская область" and result.get("iso3166_2"):
+        same_region = result["iso3166_2"] == "RU-TOM"
+    return (same_region and bool(settlement) and settlement == _name(result.get("city"))
+            and bool(_street(street)) and _street(street) == _street(result.get("street")))
+
+
+def classify(payload, house_number, *, expected=None):
     """Только уверенный результат для нужного дома можно использовать для расстояния."""
     if not isinstance(payload, dict) or not isinstance(payload.get('results'), list):
         raise ValueError('Геокодер вернул некорректный JSON: нет results')
@@ -64,6 +92,7 @@ def classify(payload, house_number):
         if (result.get('country_code') == 'ru'
                 and result.get('result_type') == 'building'
                 and _house(result.get('housenumber')) == _house(house_number)
+                and (expected is None or _matches_address(result, expected))
                 and confidence is not None and confidence >= 0.95
                 and building_ok
                 and lat is not None and lon is not None
@@ -132,7 +161,7 @@ def geocode_addresses(config, limit=100):
                 candidates = cur.fetchall()
             print('[Геокодер] ' + ATTRIBUTION)
             stats = {'confirmed': 0, 'review': 0, 'not_found': 0, 'skipped': 0, 'requests': 0}
-            for id_address, house, _, _, query, _, _ in candidates:
+            for id_address, house, _, _, query, _, _, region, settlement, street in candidates:
                 # Кэш используется и для одинаковых адресов с разными ID.
                 with conn, conn.cursor() as cur:
                     cur.execute("SELECT geocode_result FROM address WHERE geocode_query=%s "
@@ -141,7 +170,7 @@ def geocode_addresses(config, limit=100):
                     cached = cur.fetchone()
                 payload = cached[0]['response'] if cached else client.search(query)
                 stats['requests'] += int(not cached)
-                status, point = classify(payload, house)
+                status, point = classify(payload, house, expected=(region, settlement, street))
                 with conn, conn.cursor() as cur:
                     cur.execute(ADDRESS_QUERY + ' WHERE a.id_address=%s FOR UPDATE OF a', (id_address,))
                     current = cur.fetchone()

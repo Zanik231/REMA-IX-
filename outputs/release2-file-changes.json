@@ -1,0 +1,45 @@
+{
+  "added": [
+    "backend/tests/__init__.py",
+    "frontend/css/device-modal.css"
+  ],
+  "removed": [
+    "DEPLOY-SERVER.md"
+  ],
+  "changed": [
+    ".env.example",
+    "DOCKER.md",
+    "backend/app/repositories/auth.py",
+    "backend/app/repositories/billing.py",
+    "backend/app/repositories/listings.py",
+    "backend/app/routers/billing.py",
+    "backend/app/services/billing.py",
+    "backend/app/services/exports.py",
+    "backend/app/services/listings.py",
+    "backend/tests/conftest.py",
+    "docker-compose.local.yml",
+    "frontend/auth/link/index.html",
+    "frontend/corrections.html",
+    "frontend/css/account-controls.css",
+    "frontend/css/brand-mark.css",
+    "frontend/css/catalog-layout.css",
+    "frontend/css/catalog.css",
+    "frontend/css/login.css",
+    "frontend/css/mobile/catalog-layout.css",
+    "frontend/css/mobile/catalog.css",
+    "frontend/css/profile-revisions.css",
+    "frontend/css/profile.css",
+    "frontend/css/section-menu.css",
+    "frontend/index.html",
+    "frontend/js/auth-client.js",
+    "frontend/js/catalog.js",
+    "frontend/js/login.js",
+    "frontend/js/profile.js",
+    "frontend/land.html",
+    "frontend/login.html",
+    "frontend/profile.html",
+    "frontend/report/analogs/index.html",
+    "frontend/report/quarterly/index.html",
+    "start-local.ps1"
+  ]
+}

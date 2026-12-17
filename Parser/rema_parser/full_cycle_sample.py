@@ -97,9 +97,10 @@ def _reusable_media(previous, candidates):
                 continue
             stamp = datetime.fromisoformat(recorded_at).astimezone(timezone.utc).strftime("%Y%m%d%H%M%S%f")
             folder = media_dir / external_id[-2:].zfill(2) / external_id
-            latest = max((path.name for path in folder.glob("screenshot-price-*.png") if path.is_file()),
+            latest = max((path.name for path in [*folder.glob("screenshot-price-*.png"),
+                                                *(folder / 'history').glob("screenshot-price-*.png")] if path.is_file()),
                          default="")
-            if (folder / "manifest.json").is_file() and latest.startswith(f"screenshot-price-{stamp}-"):
+            if (folder / "manifest.json").is_file() and (folder / 'screenshot.png').is_file() and latest.startswith(f"screenshot-price-{stamp}-"):
                 reusable.add(external_id)
     return reusable
 
@@ -129,7 +130,7 @@ def _run(output, report, previous=None):
         write_snapshot(snapshot, output / "database")
         report["saved_listings"] = len(snapshot["objects"]["rows"])
         report["price_entries"] = len(snapshot["tables"]["price_history"]["rows"])
-        report["screenshots"] = len({path.parent.name for path in media_dir.glob("ru09/*/*/screenshot-price-*.png")
+        report["screenshots"] = len({path.parent.name for path in media_dir.glob("ru09/*/*/screenshot.png")
                                     if path.parent.name in report["ids"]})
         report["photos"] = sum(1 for _ in media_dir.glob("ru09/*/*/photo-*.webp"))
         with closing(psycopg2.connect(**config)) as conn, conn.cursor() as cur:

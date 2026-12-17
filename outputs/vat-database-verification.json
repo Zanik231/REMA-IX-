@@ -1,0 +1,58 @@
+{
+  "counts": [
+    {
+      "source": "Авито",
+      "total": 94,
+      "included": 43,
+      "excluded": 3,
+      "unknown": 48
+    },
+    {
+      "source": "Ру09",
+      "total": 2044,
+      "included": 131,
+      "excluded": 54,
+      "unknown": 1859
+    },
+    {
+      "source": "Циан",
+      "total": 716,
+      "included": 214,
+      "excluded": 500,
+      "unknown": 2
+    }
+  ],
+  "examples": [
+    {
+      "source": "Авито",
+      "url": "https://www.avito.ru/molchanovo/kommercheskaya_nedvizhimost/svobodnogo_naznacheniya_388.7_m_8115894979",
+      "has_nds": false
+    },
+    {
+      "source": "Авито",
+      "url": "https://www.avito.ru/tomskaya_oblast_pervomayskoe/kommercheskaya_nedvizhimost/prodam_pomeschenie_svobodnogo_naznacheniya_170_m_7888854186",
+      "has_nds": true
+    },
+    {
+      "source": "Ру09",
+      "url": "https://www.tomsk.ru09.ru/realty?subaction=detail&id=5062242",
+      "has_nds": false
+    },
+    {
+      "source": "Ру09",
+      "url": "https://www.tomsk.ru09.ru/realty?subaction=detail&id=5217418",
+      "has_nds": true
+    },
+    {
+      "source": "Циан",
+      "url": "https://tomsk.cian.ru/sale/commercial/296009319/",
+      "has_nds": false
+    },
+    {
+      "source": "Циан",
+      "url": "https://tomsk.cian.ru/sale/commercial/307121480/",
+      "has_nds": true
+    }
+  ],
+  "readonly": true
+}

@@ -1,0 +1,26 @@
+[
+  {
+    "source": "ru09",
+    "url": "https://www.tomsk.ru09.ru/realty?subaction=detail&id=3826699",
+    "http_status": 200,
+    "has_nds": null,
+    "diagnostic": {
+      "status": "not_specified",
+      "reason": "НДС не указан в полученных полях, цене и описании карточки",
+      "evidence": []
+    },
+    "page_state": "ok"
+  },
+  {
+    "source": "cian",
+    "url": "https://tomsk.cian.ru/sale/commercial/302987498/",
+    "http_status": 200,
+    "error": "Циан показывает CAPTCHA/проверку браузера. Пройдите её вручную в Chromium; авторизация и CAPTCHA — разные проверки."
+  },
+  {
+    "source": "avito",
+    "url": "https://www.avito.ru/tomsk/kommercheskaya_nedvizhimost/prodam_torgovoe_pomeschenie_60.5_m_8453328862",
+    "http_status": 429,
+    "error": "HTTP access failure; card unavailable for VAT parsing"
+  }
+]

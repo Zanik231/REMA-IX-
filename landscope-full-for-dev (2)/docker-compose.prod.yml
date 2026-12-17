@@ -1,0 +1,76 @@
+services:
+  db:
+    image: postgis/postgis:17-3.5
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/db-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  backend:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      MEDIA_DIR: /app/media
+      CORRECTIONS_FILE: /app/local-data/corrections.json
+      LANDSCOPE_ADMIN_TOKEN: ${LANDSCOPE_ADMIN_TOKEN:?LANDSCOPE_ADMIN_TOKEN is required}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      JWT_TTL_HOURS: ${JWT_TTL_HOURS:-168}
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-https://localhost}
+      AUTH_DEV_RETURN_LINKS: ${AUTH_DEV_RETURN_LINKS:-false}
+      AUTH_REQUIRED_FOR_DATA: ${AUTH_REQUIRED_FOR_DATA:-true}
+      AUTH_LINK_TTL_MINUTES: ${AUTH_LINK_TTL_MINUTES:-15}
+      AUTH_LINK_COOLDOWN_SECONDS: ${AUTH_LINK_COOLDOWN_SECONDS:-60}
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-true}
+      MAX_DEVICES_PER_USER: ${MAX_DEVICES_PER_USER:-2}
+      SMTP_ENABLED: ${SMTP_ENABLED:-false}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USE_SSL: ${SMTP_USE_SSL:-true}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-LandScope}
+      ADMIN_NOTIFY_EMAIL: ${ADMIN_NOTIFY_EMAIL:-}
+      ADMIN_UI_PATH: ${ADMIN_UI_PATH:-/ops-7f3a9c}
+      YOOKASSA_SHOP_ID: ${YOOKASSA_SHOP_ID:-}
+      YOOKASSA_SECRET_KEY: ${YOOKASSA_SECRET_KEY:-}
+    volumes:
+      - ${MEDIA_DIR}:/app/media:ro
+      - ./backend/local-data:/app/local-data
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+    volumes:
+      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${FRONTEND_DIR}:/srv/frontend:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

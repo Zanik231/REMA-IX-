@@ -1,0 +1,132 @@
+{
+  "checked_at": "2026-12-01T18:33:06.191252+00:00",
+  "applied": false,
+  "listings_checked": 2854,
+  "profiles_to_change": 0,
+  "listings_to_change": 0,
+  "changes": [],
+  "types_before": [
+    {
+      "id_type": 1,
+      "id_view": 1,
+      "name": "Квартира"
+    },
+    {
+      "id_type": 2,
+      "id_view": 1,
+      "name": "Коттедж"
+    },
+    {
+      "id_type": 3,
+      "id_view": 1,
+      "name": "Дача"
+    },
+    {
+      "id_type": 4,
+      "id_view": 2,
+      "name": "Офис"
+    },
+    {
+      "id_type": 5,
+      "id_view": 2,
+      "name": "Склад"
+    },
+    {
+      "id_type": 6,
+      "id_view": 2,
+      "name": "Производство"
+    },
+    {
+      "id_type": 8,
+      "id_view": 2,
+      "name": "Нежилое"
+    },
+    {
+      "id_type": 9,
+      "id_view": 2,
+      "name": "Не указано"
+    },
+    {
+      "id_type": 10,
+      "id_view": 3,
+      "name": "СНТ"
+    },
+    {
+      "id_type": 11,
+      "id_view": 3,
+      "name": "ИЖС"
+    },
+    {
+      "id_type": 12,
+      "id_view": 3,
+      "name": "Сельхозпашня"
+    },
+    {
+      "id_type": 13,
+      "id_view": 2,
+      "name": "Здание"
+    },
+    {
+      "id_type": 14,
+      "id_view": 2,
+      "name": "Производственно-складские"
+    },
+    {
+      "id_type": 17,
+      "id_view": 2,
+      "name": "Бизнес"
+    },
+    {
+      "id_type": 18,
+      "id_view": 2,
+      "name": "Торгово-офисные"
+    },
+    {
+      "id_type": 19,
+      "id_view": 2,
+      "name": "Квартира под нежилое"
+    },
+    {
+      "id_type": 20,
+      "id_view": 2,
+      "name": "Земельный участок"
+    },
+    {
+      "id_type": 22,
+      "id_view": 3,
+      "name": "Земельный участок"
+    },
+    {
+      "id_type": 23,
+      "id_view": 3,
+      "name": "Мичуринский участок"
+    },
+    {
+      "id_type": 24,
+      "id_view": 3,
+      "name": "Под с/х деятельность"
+    },
+    {
+      "id_type": 26,
+      "id_view": 3,
+      "name": "Не указано"
+    },
+    {
+      "id_type": 27,
+      "id_view": 3,
+      "name": "Земли населённых пунктов"
+    },
+    {
+      "id_type": 30,
+      "id_view": 3,
+      "name": "Производство"
+    },
+    {
+      "id_type": 32,
+      "id_view": 2,
+      "name": "Торговля"
+    }
+  ],
+  "verified": true,
+  "idempotent": true
+}

@@ -1,0 +1,16 @@
+{
+  "path": "C:\\SharedFiles\\REMA\\Parser\\backup\\before_renovation_20261203_212718.dump",
+  "size": 2047885,
+  "sha256": "a8b60fbba51e121d80e2d535adb3410c02e8186791db655542e4f9edc7823cd5",
+  "database": "land_plots_db",
+  "version": "PostgreSQL 18.6 on x86_64-windows, compiled by msvc-19.44.35229, 64-bit",
+  "nearBackupRowCounts": {
+    "market_supply": 3857,
+    "object_profile": 3857,
+    "users": 8,
+    "subscriptions": 1,
+    "payment_orders": 9
+  },
+  "validation": "pg_dump succeeded; pg_restore --list succeeded",
+  "createdAt": "2026-12-03T21:27:19.809082+07:00"
+}

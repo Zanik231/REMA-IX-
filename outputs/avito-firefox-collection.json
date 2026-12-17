@@ -1,0 +1,20 @@
+{
+  "saved": 0,
+  "expired": 1,
+  "waitingForCheck": true,
+  "items": [
+    {
+      "id": "8453328862",
+      "result": "expired_confirmed_by_user"
+    },
+    {
+      "id": "7888854186",
+      "result": "error",
+      "error": "Message: Failed to decode response from marionette"
+    }
+  ],
+  "databaseWrites": false,
+  "status": "waiting_for_manual_check",
+  "total": 94,
+  "currentUrl": "https://www.avito.ru/tomskaya_oblast_pervomayskoe/kommercheskaya_nedvizhimost/prodam_pomeschenie_svobodnogo_naznacheniya_170_m_7888854186"
+}

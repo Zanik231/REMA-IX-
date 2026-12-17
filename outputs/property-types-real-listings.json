@@ -1,0 +1,100 @@
+{
+  "kind": "saved_real_listing_snapshots",
+  "examples": [
+    {
+      "source": "Ру09",
+      "url": "https://www.tomsk.ru09.ru/realty?subaction=detail&id=5217104",
+      "snapshot": "Parser\\logs\\manual_audit\\5217104.html",
+      "raw": "Гаражный бокс",
+      "normalized": "Производство",
+      "parser_export_match": true
+    },
+    {
+      "source": "Ру09",
+      "url": "https://www.tomsk.ru09.ru/realty?subaction=detail&id=5213106",
+      "snapshot": "Parser\\logs\\manual_audit\\5213106.html",
+      "raw": "Торговые",
+      "normalized": "Торговля",
+      "parser_export_match": true
+    },
+    {
+      "source": "Ру09",
+      "url": "https://www.tomsk.ru09.ru/realty?subaction=detail&id=4146344",
+      "snapshot": "Parser\\logs\\manual_audit\\4146344.html",
+      "raw": "Торговые",
+      "normalized": "Торговля",
+      "parser_export_match": true
+    },
+    {
+      "source": "Циан",
+      "url": "https://tomsk.cian.ru/sale/commercial/296009319/",
+      "snapshot": "Parser\\logs\\cian-pages\\sale_commercial_296009319.html",
+      "raw": "Торговля",
+      "normalized": "Торговля",
+      "parser_export_match": true
+    },
+    {
+      "source": "Циан",
+      "url": "https://tomsk.cian.ru/sale/commercial/334512938/",
+      "snapshot": "Parser\\logs\\cian-pages\\sale_commercial_334512938.html",
+      "raw": "Торговля",
+      "normalized": "Торговля",
+      "parser_export_match": true
+    },
+    {
+      "source": "Циан",
+      "url": "https://tomsk.cian.ru/sale/commercial/335967562/",
+      "snapshot": "Parser\\logs\\cian-pages\\sale_commercial_335967562.html",
+      "raw": "В торговом комплексе",
+      "normalized": "Торговля",
+      "parser_export_match": true
+    },
+    {
+      "source": "Циан",
+      "url": "https://tomsk.cian.ru/sale/commercial/331659331/",
+      "snapshot": "Parser\\logs\\cian-pages\\sale_commercial_331659331.html",
+      "raw": "Готовый бизнес",
+      "normalized": "Бизнес",
+      "parser_export_match": true
+    },
+    {
+      "source": "Циан",
+      "url": "https://tomsk.cian.ru/sale/commercial/335159359/",
+      "snapshot": "Parser\\logs\\cian-pages\\sale_commercial_335159359.html",
+      "raw": "Готовый бизнес",
+      "normalized": "Бизнес",
+      "parser_export_match": true
+    },
+    {
+      "source": "Циан",
+      "url": "https://tomsk.cian.ru/sale/commercial/333700090/",
+      "snapshot": "Parser\\logs\\cian-pages\\sale_commercial_333700090.html",
+      "raw": "Street retail",
+      "normalized": "Торговля",
+      "parser_export_match": true
+    },
+    {
+      "source": "Циан",
+      "url": "https://tomsk.cian.ru/sale/commercial/314835895/",
+      "snapshot": "Parser\\logs\\cian-pages\\sale_commercial_314835895.html",
+      "raw": "Street retail",
+      "normalized": "Торговля",
+      "parser_export_match": true
+    },
+    {
+      "source": "Циан",
+      "url": "https://tomsk.cian.ru/sale/commercial/311121901/",
+      "snapshot": "Parser\\logs\\cian-pages\\sale_commercial_311121901.html",
+      "raw": "В торговом комплексе",
+      "normalized": "Торговля",
+      "parser_export_match": true
+    }
+  ],
+  "errors": [],
+  "not_found_in_available_snapshots": [
+    "Бытовые услуги",
+    "Залы",
+    "Автосервис",
+    "Общепит"
+  ]
+}

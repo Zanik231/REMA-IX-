@@ -1,0 +1,9 @@
+{
+  "kind": "live_listing",
+  "source": "Ру09",
+  "url": "https://www.tomsk.ru09.ru/realty?subaction=detail&id=5139714",
+  "http_status": 200,
+  "raw": "База",
+  "normalized": "Производство",
+  "export": "Производство"
+}

@@ -1,0 +1,38 @@
+{
+  "applied": true,
+  "total": 2873,
+  "changed": 1,
+  "changes": [
+    {
+      "id_market_deal": 544,
+      "id_supply": 544,
+      "raw": null,
+      "old": null,
+      "new": "в хорошем состоянии",
+      "evidence": "saved_description_ai"
+    }
+  ],
+  "distribution": [
+    {
+      "value": "в хорошем состоянии",
+      "count": 512
+    },
+    {
+      "value": "требуется ремонт",
+      "count": 101
+    },
+    {
+      "value": "в отличном состоянии",
+      "count": 189
+    },
+    {
+      "value": null,
+      "count": 1957
+    },
+    {
+      "value": "черновая отделка",
+      "count": 114
+    }
+  ],
+  "audit": "C:\\SharedFiles\\REMA\\Parser\\backup\\renovation-redistribution_20261203_183633.json"
+}

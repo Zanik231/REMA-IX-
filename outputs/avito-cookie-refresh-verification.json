@@ -1,0 +1,20 @@
+{
+  "total": 94,
+  "saved": 83,
+  "expired": 11,
+  "unavailable": 0,
+  "blocked": false,
+  "databaseWrites": false,
+  "photos": 586,
+  "websiteCheckedIds": [
+    "8115894979",
+    "7723435325"
+  ],
+  "health": {
+    "status": "ok",
+    "database": "connected",
+    "marketSupplyCount": 2875,
+    "mediaDir": "/app/media"
+  },
+  "cookieValuesLogged": false
+}

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Подтверждение по ссылке · оценщик-плюс</title>
+    <link rel="stylesheet" href="/css/login.css?v=12" />
+    <script src="/js/auth-client.js?v=4"></script>
+    <script src="/js/auth-link.js?v=1" defer></script>
+    <link rel="icon" type="image/svg+xml" href="/assets/brand-property.svg?v=5" />
+      <link rel="stylesheet" href="/css/brand-mark.css?v=10" />
+  </head>
+  <body>
+    <main class="login-shell">
+      <section class="intro" aria-label="оценщик-плюс">
+        <a class="brand" href="/login.html"
+          ><span class="logo"><img src="/assets/brand-property.svg?v=5" alt="" /></span>оценщик-плюс</a
+        >
+        <div class="intro-copy">
+          <span class="eyebrow">БЕЗОПАСНЫЙ ВХОД И ПРИГЛАШЕНИЯ</span>
+          <h1>Одноразовая<br /><em>ссылка</em><br />доступа.</h1>
+          <p>Подтвердите действие кнопкой справа — ссылка срабатывает только после вашего клика.</p>
+        </div>
+        <span class="intro-foot">оценщик-плюс · Защита аккаунта</span>
+      </section>
+
+      <section class="login-panel">
+        <div class="form-heading">
+          <h2 id="link-title">Проверяем ссылку…</h2>
+          <p id="link-subtitle">Пожалуйста, подождите пару секунд.</p>
+        </div>
+
+        <p id="login-error" role="alert" hidden></p>
+
+        <div id="link-confirm-wrap" hidden>
+          <button type="button" class="submit" id="link-confirm-btn">Подтвердить и войти</button>
+        </div>
+
+        <form id="reset-password-form" hidden novalidate>
+          <label for="new-password">Новый пароль</label>
+          <input id="new-password" type="password" autocomplete="new-password" maxlength="72" placeholder="От 6 до 72 символов" required />
+          <label for="new-password-repeat">Повторите новый пароль</label>
+          <input id="new-password-repeat" type="password" autocomplete="new-password" maxlength="72" placeholder="Повторите пароль" required />
+          <p class="help">Пароль: от 6 до 72 байт UTF-8.</p>
+          <button type="submit" class="submit" id="reset-submit-btn">Сохранить новый пароль</button>
+        </form>
+
+        <div id="invite-auth-wrap" hidden class="link-sent-actions">
+          <a id="invite-login-link" class="submit" style="display:grid;place-items:center;" href="/login.html">Войти в аккаунт</a>
+          <a id="invite-register-link" class="change-email" href="/login.html?mode=register">Создать новый аккаунт</a>
+        </div>
+
+        <div class="auth-subactions">
+          <a class="auth-link-btn" href="/login.html">← Ко входу в аккаунт</a>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

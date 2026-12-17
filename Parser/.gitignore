@@ -8,6 +8,7 @@ logs/*
 !logs/.gitkeep
 .pg-test/
 /config/cian-cookie.txt
+/config/cian-browser-cookies.*
 /config/cian-browser/
 /.captcha-python/
 /.captcha-runtime/
@@ -18,3 +19,11 @@ logs/*
 /config/cian-land-rent.json
 /backup/
 /media/
+/REMAParser.exe
+/.browsers/
+/REMAParser.*.log
+/config/avito-firefox-cookies.json
+/config/avito-browser-cookies.json
+/config/.avito-login-*.tmp
+/config/avito-resume-at.txt
+/config/avito-*-profile/

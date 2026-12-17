@@ -1,0 +1,197 @@
+{
+  "counts": [
+    {
+      "format": "legacy",
+      "authenticated": "None",
+      "hasApprovedSnapshot": false,
+      "count": 594
+    },
+    {
+      "format": "cian-print",
+      "authenticated": "None",
+      "hasApprovedSnapshot": false,
+      "count": 108
+    },
+    {
+      "format": "cian-print-v3",
+      "authenticated": "True",
+      "hasApprovedSnapshot": true,
+      "count": 5
+    }
+  ],
+  "examples": [
+    {
+      "id": "317445000",
+      "format": "legacy",
+      "authenticated": null,
+      "current_snapshot": "history/screenshot-price-20261129142454748454-0000000000000004737.png",
+      "good": [],
+      "entries": [
+        {
+          "file": "history/screenshot-price-20261129142454748454-0000000000000004737.png",
+          "format": "legacy",
+          "authenticated": null,
+          "captured_at": "2026-11-29T14:24:55.185080+00:00",
+          "price_history_id": 4737
+        }
+      ]
+    },
+    {
+      "id": "318276100",
+      "format": "legacy",
+      "authenticated": null,
+      "current_snapshot": "history/screenshot-price-20261129124826058108-0000000000000004383.png",
+      "good": [],
+      "entries": [
+        {
+          "file": "history/screenshot-price-20261129124826058108-0000000000000004383.png",
+          "format": "legacy",
+          "authenticated": null,
+          "captured_at": "2026-11-29T12:48:26.110199+00:00",
+          "price_history_id": 4383
+        }
+      ]
+    },
+    {
+      "id": "324549400",
+      "format": "legacy",
+      "authenticated": null,
+      "current_snapshot": "history/screenshot-price-20261129123722613939-0000000000000004255.png",
+      "good": [],
+      "entries": [
+        {
+          "file": "history/screenshot-price-20261129123722613939-0000000000000004255.png",
+          "format": "legacy",
+          "authenticated": null,
+          "captured_at": "2026-11-29T12:37:22.612540+00:00",
+          "price_history_id": 4255
+        }
+      ]
+    },
+    {
+      "id": "333939100",
+      "format": "legacy",
+      "authenticated": null,
+      "current_snapshot": "history/screenshot-price-20261129141714250520-0000000000000004598.png",
+      "good": [],
+      "entries": [
+        {
+          "file": "history/screenshot-price-20261129141714250520-0000000000000004598.png",
+          "format": "legacy",
+          "authenticated": null,
+          "captured_at": "2026-11-29T14:17:14.668722+00:00",
+          "price_history_id": 4598
+        }
+      ]
+    },
+    {
+      "id": "294588201",
+      "format": "legacy",
+      "authenticated": null,
+      "current_snapshot": "history/screenshot-price-20261129141553926530-0000000000000004581.png",
+      "good": [],
+      "entries": [
+        {
+          "file": "history/screenshot-price-20261129141553926530-0000000000000004581.png",
+          "format": "legacy",
+          "authenticated": null,
+          "captured_at": "2026-11-29T14:15:54.334286+00:00",
+          "price_history_id": 4581
+        }
+      ]
+    },
+    {
+      "id": "311121901",
+      "format": "legacy",
+      "authenticated": null,
+      "current_snapshot": "history/screenshot-price-20261129125309753465-0000000000000004453.png",
+      "good": [],
+      "entries": [
+        {
+          "file": "history/screenshot-price-20261129125309753465-0000000000000004453.png",
+          "format": "legacy",
+          "authenticated": null,
+          "captured_at": "2026-11-29T12:53:09.721422+00:00",
+          "price_history_id": 4453
+        }
+      ]
+    },
+    {
+      "id": "322383501",
+      "format": "legacy",
+      "authenticated": null,
+      "current_snapshot": "history/screenshot-price-20261129123840352342-0000000000000004272.png",
+      "good": [],
+      "entries": [
+        {
+          "file": "history/screenshot-price-20261129123840352342-0000000000000004272.png",
+          "format": "legacy",
+          "authenticated": null,
+          "captured_at": "2026-11-29T12:38:40.370781+00:00",
+          "price_history_id": 4272
+        }
+      ]
+    },
+    {
+      "id": "327029701",
+      "format": "legacy",
+      "authenticated": null,
+      "current_snapshot": "history/screenshot-price-20261129123910344154-0000000000000004280.png",
+      "good": [],
+      "entries": [
+        {
+          "file": "history/screenshot-price-20261129123910344154-0000000000000004280.png",
+          "format": "legacy",
+          "authenticated": null,
+          "captured_at": "2026-11-29T12:39:10.286455+00:00",
+          "price_history_id": 4280
+        }
+      ]
+    },
+    {
+      "id": "335267222",
+      "format": "cian-print-v3",
+      "authenticated": true,
+      "current_snapshot": "history/screenshot-price-20261201173153894778-local-fbda68ff4a69eb04.png",
+      "good": [
+        {
+          "file": "history/screenshot-price-20261201173153894778-local-fbda68ff4a69eb04.png",
+          "captured_at": "2026-12-02T00:31:54.431240+07:00",
+          "format": "cian-print-v3",
+          "price": 64900000.0,
+          "price_basis": "total",
+          "rent_period": null,
+          "operation_kind": "sale",
+          "source_price_per_m2": 44240.0,
+          "source_price_per_m2_rent_period": null,
+          "source_date": "Обновлено: сегодня, 11:10",
+          "authenticated": true
+        }
+      ],
+      "entries": [
+        {
+          "file": "history/screenshot-price-20261129122735810353-0000000000000004129.png",
+          "format": "cian-print",
+          "authenticated": null,
+          "captured_at": "2026-11-29T15:03:19.452719+00:00",
+          "price_history_id": 4129
+        },
+        {
+          "file": "history/screenshot-price-20261129122735810353-0000000000000004129-capture-20261130230711904818.png",
+          "format": "cian-print-v2",
+          "authenticated": true,
+          "captured_at": "2026-11-30T23:07:11.923942+07:00",
+          "price_history_id": 4129
+        },
+        {
+          "file": "history/screenshot-price-20261201173153894778-local-fbda68ff4a69eb04.png",
+          "format": "cian-print-v3",
+          "authenticated": true,
+          "captured_at": "2026-12-02T00:31:54.431240+07:00",
+          "price_history_id": null
+        }
+      ],
+      "current_matches_good": true
+    }
+  ]
+}

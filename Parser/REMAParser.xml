@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- WinSW 2.x. Place REMAParser.exe beside this file. See docs/windows-service.md. -->
+<service>
+  <id>REMAParser</id>
+  <name>REMA Parser</name>
+  <description>Сбор недвижимости с фотографиями и снимками в PostgreSQL и архив REMA.</description>
+  <executable>%BASE%\.venv\Scripts\python.exe</executable>
+  <workingdirectory>%BASE%</workingdirectory>
+  <arguments>-X utf8 -u -B scripts\windows_service.py</arguments>
+  <startmode>Automatic</startmode>
+  <delayedAutoStart>true</delayedAutoStart>
+  <!-- Change Log On in services.msc before starting. Never store passwords here. -->
+  <serviceaccount>
+    <domain>NT AUTHORITY</domain>
+    <user>LocalService</user>
+  </serviceaccount>
+  <stoptimeout>180sec</stoptimeout>
+  <stopparentprocessfirst>true</stopparentprocessfirst>
+  <onfailure action="restart" delay="5 min"/>
+  <logpath>%BASE%\logs</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>5</keepFiles>
+  </log>
+</service>

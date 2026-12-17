@@ -57,10 +57,12 @@ def restore(path):
             result.paste(Image.merge("YCbCr", (target, cb, cr)).convert("RGB"), (x, y))
             count += 1
         if result is not None:
-            with TemporaryDirectory(dir=path.parent) as temp:
+            history = path.parent / 'history'
+            history.mkdir(exist_ok=True)
+            with TemporaryDirectory(dir=history) as temp:
                 output = Path(temp) / "screenshot-gallery-color.png"
                 result.save(output)
-                output.replace(path.parent / output.name)
+                output.replace(history / output.name)
         return count
 
 
