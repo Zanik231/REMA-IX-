@@ -1,5 +1,10 @@
 # REMA
-Автоматизация аналитики рынка недвижимости (Real estate market analytics automation)
 
-Инструкции по локальному запуску LandScope и публикации на Windows-сервере
-через HTTPS приведены в [LandScope-Windows/README.txt](LandScope-Windows/README.txt).
+REMA собирает объявления о недвижимости, отслеживает изменения цен и помогает сравнивать объекты на рынке.
+
+## Документация
+
+- [Настройка и запуск парсера](Parser/README.md)
+- [Приложение REMA Parser для Windows](Parser/Desktop/README.md)
+- [Управление службой Windows](Parser/docs/windows-service.md)
+- [Подбор и сравнение объектов](Parser/docs/workspace.md)

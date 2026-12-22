@@ -1,9 +1,0 @@
-HTTP/1.1 200 OK
-Server: nginx/1.31.10
-Date: Wed, 02 Dec 2026 19:26:56 GMT
-Content-Type: application/json
-Content-Length: 87
-Connection: keep-alive
-cache-control: no-store
-Cache-Control: no-store, no-cache, must-revalidate
-

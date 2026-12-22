@@ -1,1 +1,0 @@
-"""LandScope FastAPI backend."""
