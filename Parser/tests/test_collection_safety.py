@@ -110,6 +110,7 @@ class CollectionSafetyTests(unittest.TestCase):
             mark.assert_called_once()
 
     def test_avito_archived_photos_wait_for_database_acceptance(self):
+        dedup = self.enterContext(patch.object(cli, "_deduplicate", return_value=0))
         with TemporaryDirectory() as folder, patch.dict(os.environ, {"REMA_AVITO_SALE_HTML_DIR": folder,
                 "REMA_AVITO_SALE_URL": "", "REMA_LOG_DIR": folder}), \
                 patch("sys.argv", ["parser", "--source", "avito", "--operation", "sale",
@@ -126,6 +127,7 @@ class CollectionSafetyTests(unittest.TestCase):
 
             db.save.side_effect = save
             self.assertEqual(cli.main(), 0)
+            dedup.assert_called_once()
             db.save.assert_called_once()
             premature.assert_not_called()
             capture.assert_not_called()

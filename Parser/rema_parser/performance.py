@@ -50,6 +50,15 @@ class Measurements:
             print(f"  {name}: {item['count']} выз., всего {item['seconds']:.3f} с, "
                   f"среднее {item['mean_seconds'] * 1000:.2f} мс")
 
+    def summary(self, path):
+        from .collection_progress import write_json_atomic
+        from .records import now_dt,TOMSK_TIMEZONE
+        report = self.snapshot()
+        report["updated"] = now_dt().astimezone(TOMSK_TIMEZONE).isoformat()
+        stages = report["stages"]
+        report["longest"] = sorted(stages,key=lambda n:stages[n]["seconds"],reverse=True)[:5]
+        write_json_atomic(path,report,indent=2)
+
 
 measurements = Measurements()
 

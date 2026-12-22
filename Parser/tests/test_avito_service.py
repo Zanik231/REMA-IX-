@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from rema_parser import avito, avito_service_login as login
-from rema_parser.records import SourceError
+from rema_parser.records import SourceError, SourcePaused
 from scripts import windows_service
 
 
@@ -129,6 +129,79 @@ class ServiceAccessTests(unittest.TestCase):
             login.check_service_access()
         self.assertEqual(load.call_count, 2)
         capture.assert_not_called()
+
+    def test_service_slows_after_rate_limit_and_paces_retries_too(self):
+        from playwright.sync_api import Error
+
+        for attempts, interval in ((0, 5), (1, 10), (5, 15)):
+            with self.subTest(attempts=attempts), patch("playwright.sync_api.sync_playwright") as pw, \
+                    patch.object(avito.time, "monotonic", return_value=100), patch.object(avito.time, "sleep") as pause:
+                avito._save_pause(-1, attempts, False)
+                browser = pw.return_value.__enter__.return_value.chromium.launch.return_value
+                page = browser.new_context.return_value.new_page.return_value
+                page.is_closed.return_value = False
+                page.goto.side_effect = [Error("net::ERR_CONNECTION_RESET"), Mock(status=200),
+                                         Mock(status=502, headers={}), Mock(status=200)]
+                with avito._open_browser(headless=True, service=True) as (load, _):
+                    load(URL, avito.CATALOG_READY)
+                    load(DETAIL, avito.DETAIL_TITLE)
+                self.assertEqual([call.args[0] for call in page.goto.call_args_list], [URL, URL, DETAIL, DETAIL])
+                self.assertEqual([call.args[0] for call in pause.call_args_list], [interval] * 3)
+
+    def test_temporary_outage_stops_the_source_after_one_retry(self):
+        page = Mock()
+        page.goto.return_value = Mock(status=503, headers={})
+        with self.assertRaisesRegex(SourcePaused, "HTTP 503"):
+            avito._navigate(page, URL, before_navigation=Mock())
+        self.assertEqual(page.goto.call_count, 2)
+
+    def test_manual_card_timeout_remains_a_card_error(self):
+        from playwright.sync_api import TimeoutError
+
+        page = Mock()
+        page.is_closed.return_value = False
+        page.goto.side_effect = TimeoutError("timeout")
+        with self.assertRaises(SourceError) as error:
+            avito._navigate(page, DETAIL)
+        self.assertNotIsInstance(error.exception, SourcePaused)
+        self.assertEqual(page.goto.call_count, 2)
+
+    def test_browser_disconnect_and_cleanup_preserve_pause(self):
+        from playwright.sync_api import Error
+
+        with patch("playwright.sync_api.sync_playwright") as pw:
+            browser = pw.return_value.__enter__.return_value.chromium.launch.return_value
+            page = browser.new_context.return_value.new_page.return_value
+            page.goto.side_effect = Error("Page.goto: Target page, context or browser has been closed")
+            browser.close.side_effect = Error("Already disconnected")
+            with self.assertRaisesRegex(SourcePaused, "Chromium"):
+                with avito._open_browser(headless=True, service=True) as (load, _):
+                    load(DETAIL, avito.DETAIL_TITLE)
+            page.goto.assert_called_once()
+
+    def test_service_respects_temporary_outage_retry_after_without_retry(self):
+        with patch("playwright.sync_api.sync_playwright") as pw, patch.object(avito.time, "time", return_value=100):
+            browser = pw.return_value.__enter__.return_value.chromium.launch.return_value
+            page = browser.new_context.return_value.new_page.return_value
+            page.goto.return_value = Mock(status=503, headers={"Retry-After": "7201"})
+            with avito._open_browser(headless=True, service=True) as (load, _):
+                with self.assertRaisesRegex(avito.AvitoRateLimited, "HTTP 503"):
+                    load(URL, avito.CATALOG_READY)
+            page.goto.assert_called_once()
+            page.wait_for_timeout.assert_not_called()
+            self.assertEqual(avito._read_pause(), (7301, 0, True))
+
+    def test_certificate_error_and_closed_tab_are_not_retried(self):
+        from playwright.sync_api import Error, TimeoutError
+
+        for closed, error in ((False, Error("net::ERR_CERT_AUTHORITY_INVALID")), (True, TimeoutError("timeout"))):
+            page = Mock()
+            page.is_closed.return_value = closed
+            page.goto.side_effect = error
+            with self.assertRaises(Error):
+                avito._navigate(page, URL)
+            page.goto.assert_called_once()
+            page.wait_for_timeout.assert_not_called()
 
     def test_blocked_service_probe_preserves_next_run(self):
         (self.root / "config/avito-resume-at.txt").write_text("2025-01-01 07:01:00", encoding="ascii")

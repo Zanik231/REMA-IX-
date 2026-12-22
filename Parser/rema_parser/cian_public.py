@@ -7,18 +7,24 @@ import json
 import os
 import time
 from contextlib import contextmanager
+from copy import copy
 from datetime import datetime
+from functools import partial
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
+from .browser_retry import TEMPORARY_HTTP, retry_after_seconds, transient_navigation_error
+from .collection_progress import collection_sections, write_json_atomic
+from .delisting import ListingReview
+from .recovery import network_failure
 from .media import MediaError, capture_browser_media
-from .cian_network import CianNetwork, NetworkPause, network_guard
+from .cian_network import CianNetwork, CianPacing, NetworkPause, check_retry_after, network_guard, save_retry_after
 from .cian_auth import access_check, login_state
 
 from .records import (
-    PROPERTY_VIEWS, STATUS_FOUND, TOMSK_TIMEZONE, SourceError, SourcePaused, _number_and_unit,
-    address_fields, area_to_m2, new_listing, normalize_listing, operations, parse_price_block,
-    property_kinds, sanitize_text, to_float, to_int, listing_pages,
+    PROPERTY_VIEWS, STATUS_FOUND, STATUS_REMOVED, TOMSK_TIMEZONE, SourceError, SourcePaused, _number_and_unit,
+    address_fields, area_to_m2, building_measurements, new_listing, normalize_listing, operations, parse_price_block,
+    property_kinds, remove_old_prices, sanitize_text, to_float, to_int, listing_pages, unsupported_rent_period,
 )
 from .settings import PROJECT_ROOT
 from .runner import windows_service_session as _windows_service_session
@@ -29,6 +35,12 @@ CATALOG_EMPTY = '[data-name="EmptyOffers"], [data-name="EmptySearch"], [data-nam
 EMPTY_BANNER = '[data-name="Offers"] [data-name="EmptyStateBanner"]'
 CATALOG_READY = CATALOG_CARDS + ', ' + CATALOG_EMPTY + ', ' + EMPTY_BANNER
 DETAIL_READY = 'h1, [data-name="OfferTitle"]'
+STATUS_BLOCKS = 'h1, [data-name="OfferStatus"], [data-name="ArchiveBanner"], [data-name="OfferArchive"]'
+REMOVAL_READY = DETAIL_READY + ', ' + STATUS_BLOCKS
+OTHER_OFFERS = (
+    CATALOG_CARDS + ', [data-name*="recommend" i], [data-testid*="recommend" i], '
+    '[data-name*="SimilarOffer" i], [data-testid*="similar-offer" i]'
+)
 FACT_ROWS = (
     '[data-name="OfferSummaryInfoItem"], [data-name="ObjectFactoidsItem"], '
     '[data-name="GeneralInfoSectionRow"], [data-name="OfferSummaryInfoGroup"], '
@@ -80,14 +92,15 @@ def _card_url(value, operation, kind, base=BASE):
     return path[2], url._replace(query="").geturl()
 
 
+def _node_text(node):
+    if node is not None:
+        return sanitize_text(node.get("content") or node.get_text(" ", strip=True)) or None
+
+
 def _text(soup, selectors):
     for selector in selectors.split(","):
-        node = soup.select_one(selector.strip())
-        if node:
-            value = sanitize_text(node.get("content") or node.get_text(" ", strip=True))
-            if value:
-                return value
-    return None
+        if value := _node_text(soup.select_one(selector.strip())):
+            return value
 
 
 def _check_page(html):
@@ -97,38 +110,55 @@ def _check_page(html):
     return soup
 
 
-def _navigate(page, url):
+def _navigate(page, url, *, service=False):
     """До трёх попыток только для временных ошибок; CAPTCHA здесь не повторяем."""
-    from playwright.sync_api import Error, TimeoutError
+    from playwright.sync_api import Error
 
     for attempt in range(3):
         delay = 2 * (attempt + 1)
         try:
+            pacing = getattr(page, "_rema_pacing", None)
+            if isinstance(pacing, CianPacing):
+                pacing.wait()
             guard = network_guard(page)
             if guard:
                 guard.before_page()
+            if isinstance(pacing, CianPacing):
+                pacing.start_page()
             response = page.goto(url, wait_until="domcontentloaded", timeout=45000)
         except Error as error:
-            transient = isinstance(error, TimeoutError) or any(code in str(error) for code in (
-                "net::ERR_TIMED_OUT", "net::ERR_CONNECTION_RESET", "net::ERR_CONNECTION_CLOSED"))
-            if page.is_closed() or not transient or attempt == 2:
+            if page.is_closed() or not transient_navigation_error(error):
                 raise
-            reason = str(error).splitlines()[0]
+            if attempt == 2:
+                if service:
+                    raise NetworkPause("Циан: три неудачных перехода подряд. Сбор отложен.") from error
+                raise
+            reason = "Временная ошибка сети или таймаут"
         else:
             status = response.status if response else None
+            if service and (status in (403, 429) or status in TEMPORARY_HTTP):
+                requested = retry_after_seconds(response.headers)
+                if status == 429:
+                    pause = save_retry_after(PROJECT_ROOT, requested, limited=True)
+                    raise CianAccessError(f"Циан ограничил частоту запросов (HTTP 429). Пауза {pause} сек.")
+                if requested:
+                    save_retry_after(PROJECT_ROOT, requested)
+                    raise CianAccessError(f"Циан: HTTP {status}. Сайт запросил паузу на {requested} сек.")
             if status == 403:
                 raise CianAccessError("Циан отклонил доступ (HTTP 403). Проверьте доступ в Chromium.")
-            if status not in (429, 500, 502, 503, 504):
+            if status != 429 and status not in TEMPORARY_HTTP:
                 if status is not None and status >= 400:
                     raise SourceError(f"Ошибка загрузки Циана: HTTP {status}.")
                 return response
             if attempt == 2:
+                if service:
+                    raise NetworkPause(f"Циан: HTTP {status} после 3 попыток загрузки. Сбор отложен.")
                 error_type = CianAccessError if status == 429 else SourceError
                 raise error_type(f"Циан: HTTP {status} после 3 попыток загрузки.")
             if status == 429:
                 # Длинный Retry-After не сокращаем: завершаем сбор вместо раннего запроса.
                 retry_after = response.headers.get("retry-after", "").strip()
-                if retry_after and not retry_after.isdecimal():
+                if retry_after and not (retry_after.isascii() and retry_after.isdecimal() and len(retry_after) <= 9):
                     raise CianAccessError("Циан ограничил запросы (HTTP 429). Повторите сбор позднее.")
                 delay = max(10, int(retry_after or 0))
                 if delay > 60:
@@ -475,19 +505,7 @@ def _apply_facts(record, facts, kind, *, offer=None):
     }.items():
         if (value := to_int(get(*labels))) is not None:
             record[target] = value
-    # Единица явно указана в подписи, а не в самом числовом значении.
-    if (value := to_int(get("мощность, квт"))) is not None:
-        record["power_kw"] = value
-    for target, labels, units, convert in (
-        ("ceiling_height_m", ("высота потолков",), ("м",), to_float),
-        ("power_kw", ("электрическая мощность", "выделенная мощность"), ("квт",), to_int),
-        ("floor_load_t_m2", ("нагрузка на пол",), ("т/м²", "т/м2"), to_float),
-    ):
-        raw = get(*labels)
-        if raw:
-            value, unit = _number_and_unit(raw)
-            if unit.casefold() in units and (number := convert(value)) is not None:
-                record[target] = number
+    record.update(building_measurements(facts))
     for target, labels in {
         "cadastral_number": ("кадастровый номер",), "wall_material": ("материал здания", "материал стен"),
         "land_vri": ("вид разрешённого использования", "разрешённое использование", "статус участка"),
@@ -549,27 +567,48 @@ def _apply_facts(record, facts, kind, *, offer=None):
     return independent_rate
 
 
-def _apply_price(record, soup, data):
+def _detail_soup(html):
+    """Архивное дерево может повторно использоваться для другого раздела."""
+    soup = _check_page(html)
+    if soup is html:
+        soup = copy(soup)
+    for node in reversed(soup.select(OTHER_OFFERS)):
+        node.decompose()
+    remove_old_prices(soup.select('[data-name="PriceInfo"], [data-testid="price-amount"]'))
+    return soup
+
+
+def _apply_price(record, soup, data, *, independent_rate=False):
     """Возвращаем текст ценового блока для определения НДС."""
-    info = _text(soup, '[data-name="PriceInfo"]')
+    amount = next((node for node in soup.select('[data-testid="price-amount"]') if _node_text(node)), None)
+    container = amount.find_parent(attrs={"data-name": "PriceInfo"}) if amount else None
+    info = _node_text(container or soup.select_one('[data-name="PriceInfo"]'))
+    if info:
+        info = info.partition("Другие валюты")[0].strip()
     offer_price = data.get("offerPrice") if isinstance(data.get("offerPrice"), str) else None
-    price = _text(soup, '[data-testid="price-amount"]') or offer_price
+    price = _node_text(amount) or offer_price
     if not price and record.get("price") is None:
         price = _text(soup, '[data-name="PriceInfo"] [itemprop="price"]') or info
     parsed = parse_price_block(price) if price else {}
-    if not parsed and info and (amount := to_float(price)) is not None:
-        # В content часто есть только число. Валюта и период видны в блоке целиком.
-        visible = parse_price_block(info)
-        if visible.get("price") == amount:
+    visible = parse_price_block(info) if info else {}
+    # Внутри price-amount может быть только сумма, а единицы и ставка — рядом.
+    # Число из content без валюты сверяем с видимой суммой.
+    if container and parsed and info and info.startswith(price):
+        if visible or unsupported_rent_period(info[len(price):]):
             parsed = visible
+    elif visible and to_float(price) == visible["price"]:
+        parsed = visible
     if parsed and parsed["rent_period"] is None:
         # Период может стоять рядом с суммой. Проверяем и число, и базу расчёта.
-        alternatives = [parse_price_block(text) for text in (info, offer_price) if text and text != price]
-        for other in (*alternatives, record):
+        fallback = parse_price_block(offer_price) if offer_price and offer_price != price else {}
+        for other in (visible, fallback, record):
             if (other.get("rent_period") and other.get("price") == parsed["price"]
                     and other.get("price_basis") == parsed["price_basis"]):
                 parsed["rent_period"] = other["rent_period"]
                 break
+    if independent_rate:
+        parsed.pop("source_price_per_m2", None)
+        parsed.pop("source_price_per_m2_rent_period", None)
     record.update(parsed)
     return info or price
 
@@ -577,7 +616,7 @@ def _apply_price(record, soup, data):
 def detail(html, operation, *, kind="commercial", url=None):
     from .cian import _base_record, _vat_fields
 
-    soup = _check_page(html)
+    soup = _detail_soup(html)
     canonical = soup.select_one('link[rel="canonical"][href]')
     if url is None:
         if canonical is None:
@@ -629,7 +668,11 @@ def detail(html, operation, *, kind="commercial", url=None):
         "private": "Частное лицо"}.get(sanitize_text(agent.get("accountType")))
     if offer.get("isByCommercialOwner") is True or offer.get("isByHomeowner") is True:
         record["seller_type"] = "Собственник"
-    price = _apply_price(record, soup, data)
+    price = _apply_price(record, soup, data, independent_rate=independent_rate)
+    from .collection_quality import price_state
+    record["_price_state"] = price_state(record, price)
+    record["_layout"] = {"canonical": bool(canonical), "offer": bool(offer),
+                         "PriceInfo": bool(soup.select_one('[data-name="PriceInfo"],[data-testid="price-amount"]'))}
     for node in soup.select('meta[itemprop="datePublished"], time[itemprop="datePublished"]'):
         if published := _date(node.get("content") or node.get("datetime") or node.get_text(strip=True)):
             record["date_published"] = published
@@ -672,7 +715,8 @@ def search_url(kind, operation, page):
     return parts._replace(query=urlencode(query)).geturl()
 
 
-def catalog(html, url, operation, kind):
+def catalog(html, url, operation, kind, *, recent=None, published=None):
+    from .catalog_time import catalog_info
     soup = _check_page(html)
     cards = soup.select(CATALOG_CARDS)
     if not cards:
@@ -690,6 +734,13 @@ def catalog(html, url, operation, kind):
             except SourceError:
                 continue
             links[external_id] = href
+            if recent or published is not None:
+                stamp, text = catalog_info(card)
+                if published is not None and stamp:
+                    published[external_id] = stamp
+                if recent:
+                    photos = [node.get("data-src") or node.get("src") for node in card.select("img")]
+                    recent.observe(external_id, kind, href, text, photos)
     if not links:
         raise SourceError("В выдаче Циана не найдены ссылки выбранного раздела.")
     page_number = dict(parse_qsl(urlsplit(url).query)).get("p", "1")
@@ -801,8 +852,17 @@ def open_browser(wait_seconds=600, *, login=False, local_captcha=False, cookies_
                  service=False, collecting=False):
     from .cian_cookies import read_browser_cookies
 
+    pacing = None
+    if collecting or service:
+        state = check_retry_after(PROJECT_ROOT)
+        if service and state:
+            pacing = CianPacing(state)
+            if pacing.interval:
+                print(f"[cian] После HTTP 429 интервал страниц от {pacing.interval} с, "
+                      f"до {pacing.batch} карточек за плановый обход.", flush=True)
     guard = CianNetwork.configured(PROJECT_ROOT) if collecting else None
     if guard:
+        guard.confirm_connection = service
         guard.check()
         print("[cian] Включена защита игрового сервера. Интервал страниц от 5 с, "
               "Chromium 2 Мбит/с, фото 0,8 Мбит/с.", flush=True)
@@ -834,12 +894,19 @@ def open_browser(wait_seconds=600, *, login=False, local_captcha=False, cookies_
                 page = context.pages[0] if context.pages else context.new_page()
                 if guard:
                     guard.attach(page)
+                if pacing:
+                    page._rema_pacing = pacing
                 if login or cookies:
-                    if guard:
-                        guard.before_page()
-                    page.goto(BASE, wait_until="domcontentloaded", timeout=45000)
+                    if collecting and service:
+                        _navigate(page, BASE, service=True)
+                    else:
+                        if guard:
+                            guard.before_page()
+                        page.goto(BASE, wait_until="domcontentloaded", timeout=45000)
                     page = _wait_for_login(context, page, wait_seconds, local_captcha,
                                            headless=headless, stable=service)
+                    if pacing:
+                        page._rema_pacing = pacing
                     if guard and network_guard(page) is not guard:
                         guard.attach(page)
 
@@ -848,11 +915,13 @@ def open_browser(wait_seconds=600, *, login=False, local_captcha=False, cookies_
                 def load(url, selector, *, retry_partial=True):
                     _url(url)
                     try:
-                        response = _navigate(page, url)
+                        response = _navigate(page, url, service=service)
                     except Error as error:
                         if page.is_closed():
                             raise
                         reason = str(error).splitlines()[0]
+                        if service and network_failure(error):
+                            raise NetworkPause(f"Циан: {reason}") from error
                         raise SourceError(f"Не удалось загрузить {url}: {reason}") from error
                     status = response.status if response else None
                     if status in (404, 410) or "Страница не найдена" in page.locator("body").inner_text():
@@ -896,7 +965,7 @@ def open_browser(wait_seconds=600, *, login=False, local_captcha=False, cookies_
                     nonlocal partial_streak
                     # Проверяем и сохраняем одну и ту же версию страницы.
                     state = login_state(soup, page.url) if login or cookies else None
-                    if headless and selector == DETAIL_READY and state == "partial":
+                    if headless and selector in (DETAIL_READY, REMOVAL_READY) and state == "partial":
                         card_id = urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1]
                         if retry_partial:
                             print(f"[cian] Карточка {card_id} загрузилась не полностью. Проверяю повторно.", flush=True)
@@ -916,16 +985,19 @@ def open_browser(wait_seconds=600, *, login=False, local_captcha=False, cookies_
                         if signed_in_page is not page:
                             raise CianAccessError('После входа открылась новая вкладка; сессия сохранена. Повторите запуск сбора.')
                         # Logging in may move the browser to the home page.
-                        _navigate(page, url)
+                        _navigate(page, url, service=service)
                         page.locator(selector).first.wait_for(timeout=15000)
                         html = page.content()
                         if login_state(html, page.url) != "authenticated":
                             raise CianAccessError('Авторизация не сохранилась при открытии карточки; сбор остановлен.')
                     final = _url(page.url)
-                    if selector == DETAIL_READY:
+                    if selector in (DETAIL_READY, REMOVAL_READY):
                         if urlsplit(final).path.rstrip("/") != urlsplit(url).path.rstrip("/"):
                             raise SourceError("Вместо запрошенной карточки Циан открыл другую страницу.")
                         partial_streak = 0
+                        if selector == REMOVAL_READY:
+                            # При проверке статуса не заменяем HTML последней активной карточки.
+                            return html, final
                     sample = PROJECT_ROOT / "logs/cian-pages"
                     sample.mkdir(parents=True, exist_ok=True)
                     name = urlsplit(final).path.strip("/").replace("/", "_") or "index"
@@ -1001,69 +1073,139 @@ def _archive_records(args, directory):
         raise SourceError(" | ".join(errors))
 
 
-def collect_public(args, *, defer_screenshot=False, progress=None):
+def _check_missing(load, identifier, saved_url, kind, operation):
+    if not isinstance(saved_url, str) or not saved_url.startswith("https://"):
+        raise SourceError("Нет проверенной ссылки Циана.")
+    expected, url = _card_url(saved_url, operation, kind)
+    if expected != identifier:
+        raise SourceError("ID в сохранённой ссылке Циана не совпадает с объявлением.")
+    check_retry_after(PROJECT_ROOT)
+    html, final_url = load(url, REMOVAL_READY)
+    if _card_url(final_url, operation, kind)[0] != identifier:
+        raise SourceError("Вместо запрошенной карточки Циана открылась другая страница.")
+    soup = _detail_soup(html)
+    if soup.select_one('[data-name="AuthRequiredBlock"], [data-name="LoginButton"]'):
+        raise CianAccessError("Для подтверждения снятия нужен вход в Циан.")
+    for tag in soup.select('link[rel="canonical"][href], meta[property="og:url"][content]'):
+        if _card_url(tag.get("href") or tag.get("content"), operation, kind)[0] != identifier:
+            raise SourceError("В HTML Циана указан другой ID объявления.")
+    offer = _offer(soup, identifier)
+    if offer.get("isActive") is True or offer.get("status") in ("published", "active"):
+        return False
+    for node in reversed(soup.select('aside, footer, template, noscript, [hidden], [aria-hidden="true"], '
+                                     '[itemprop="description"], [data-name*="Description"]')):
+        node.decompose()
+    for node in reversed(soup.select("[style]")):
+        style = "".join(node.get("style").casefold().split())
+        if "display:none" in style or "visibility:hidden" in style:
+            node.decompose()
+    messages = {"объявление снято с публикации", "объявление в архиве", "объявление удалено",
+                "объявление снято с размещения", "объявление больше не публикуется"}
+    return any(sanitize_text(node.get_text(" ", strip=True)).casefold().rstrip(" .!") in messages
+               for node in soup.select(STATUS_BLOCKS))
+
+
+def collect_public(args, *, db=None, defer_screenshot=False, progress=None):
     directory = getattr(args, "cian_html_dir", None)
     if directory:
         yield from _archive_records(args, directory)
         return
     errors = []
     seen = set()
+    review = ListingReview(args, db)
     manager = open_browser(getattr(args, "cian_wait_seconds", 600), login=getattr(args, "cian_login", False),
                            local_captcha=getattr(args, "cian_local_captcha", False),
                            cookies_file=getattr(args, "cian_cookies", None),
                            headless=getattr(args, "headless", False), service=getattr(args, "service", False), collecting=True)
     with manager as (load, page):
-        for kind in property_kinds(args):
-            for operation in operations(args.operation):
-                count = 0
-                try:
-                    for external_id, url in _live_cards(load, args, operation, kind):
-                        if external_id in seen or (progress and progress.should_skip(external_id)):
-                            continue
+        pacing = getattr(page, "_rema_pacing", None)
+        batch = pacing.batch if progress and isinstance(pacing, CianPacing) else 0
+        attempts = 0
+        for kind, operation in collection_sections(args, progress):
+            count = 0
+            active = review.active(kind, operation)
+            catalog_ids = set()
+            try:
+                cards = (_live_cards(load, args, operation, kind, active=active) if active else
+                         _live_cards(load, args, operation, kind))
+                for external_id, url, queued in review.ordered(cards, active,
+                        lambda link: _card_url(link, operation, kind)):
+                    if not queued:
+                        catalog_ids.add(external_id)
+                    signals = getattr(args,"catalog_signals",None)
+                    changed = signals and external_id in signals.changed
+                    if external_id in seen or (not changed and progress and progress.should_skip(external_id)):
+                        continue
+                    if (not changed and external_id not in review.priority and getattr(args, "cian_recent", None)
+                            and args.cian_recent.skip(external_id, active)):
+                        continue
+                    if batch and attempts >= batch:
+                        raise NetworkPause(f"Уменьшенная порция после HTTP 429 завершена ({batch} карточек).",
+                                           planned=True)
+                    attempts += 1
+                    try:
+                        html, url = load(url, DETAIL_READY)
+                        if _card_url(url, operation, kind)[0] != external_id:
+                            raise SourceError(f"Вместо карточки {external_id} Циан открыл другое объявление.")
                         try:
-                            html, url = load(url, DETAIL_READY)
-                            if _card_url(url, operation, kind)[0] != external_id:
-                                raise SourceError(f"Вместо карточки {external_id} Циан открыл другое объявление.")
                             record = detail(html, operation, kind=kind, url=url)
-                        except (CianAccessError, NetworkPause):
+                        except SourceError as error:
+                            if getattr(args,"page_samples",None) and not isinstance(error,(CianAccessError,NetworkPause)):
+                                args.page_samples.observe(html,kind,operation,None,error)
                             raise
-                        except (SourceError, OSError, UnicodeError) as error:
-                            print(f"[cian/{kind}/{operation}] {error}", flush=True)
-                            errors.append(f"{kind}/{operation}: {error}")
-                            continue
-                        if record is None:
-                            continue
-                        seen.add(record["external_id"])
-                        count += 1
-                        if page is not None and defer_screenshot:
-                            record["_screenshot_page"] = page
-                        elif page is not None:
-                            try:
-                                capture_browser_media(page, PROJECT_ROOT / (getattr(args, "media_dir", None) or "media"), "cian", record)
-                            except MediaError as error:
-                                print(f"[cian/{record['external_id']}] {error}", flush=True)
-                                errors.append(f"{record['external_id']}: {error}")
-                        yield record
-                        if args.limit and count >= args.limit:
-                            break
-                        time.sleep(1)
-                except (CianAccessError, NetworkPause):
-                    raise
-                except SourceError as error:
-                    errors.append(f"{kind}/{operation}: {error}")
+                        if record and getattr(args,"page_samples",None):
+                            args.page_samples.observe(html,kind,operation,record)
+                    except (CianAccessError, NetworkPause):
+                        raise
+                    except (SourceError, OSError, UnicodeError) as error:
+                        print(f"[cian/{kind}/{operation}] {error}", flush=True)
+                        errors.append(f"{kind}/{operation}: {error}")
+                        continue
+                    if record is None:
+                        continue
+                    seen.add(record["external_id"])
+                    count += 1
+                    if page is not None and defer_screenshot:
+                        record["_screenshot_page"] = page
+                    elif page is not None:
+                        try:
+                            capture_browser_media(page, PROJECT_ROOT / (getattr(args, "media_dir", None) or "media"), "cian", record)
+                        except MediaError as error:
+                            print(f"[cian/{record['external_id']}] {error}", flush=True)
+                            errors.append(f"{record['external_id']}: {error}")
+                    yield record
+                    if args.limit and count >= args.limit:
+                        break
+                    time.sleep(1)
+                review.complete(kind, operation, active, catalog_ids)
+            except (CianAccessError, NetworkPause) as error:
+                if errors and error.planned:
+                    raise NetworkPause(" | ".join([*errors, str(error)])) from error
+                raise
+            except SourceError as error:
+                errors.append(f"{kind}/{operation}: {error}")
+        if not errors:
+            yield from review.check_missing(PROJECT_ROOT, "cian", "Циан", partial(_check_missing, load))
     if errors:
         raise SourceError(" | ".join(errors))
 
 
-def _search_cards(load, pages, operation, kind, search):
+def _search_cards(load, pages, operation, kind, search, *, active=None, recent=None, signals=None):
     page_seen = set()
     for number in listing_pages(pages):
         target = search_url(kind, operation, number) if search is None else search + (f"?p={number}" if number > 1 else "")
         html, url = load(target, CATALOG_READY)
-        links, has_next = catalog(html, url, operation, kind)
+        published = {}
+        links, has_next = catalog(html, url, operation, kind, recent=recent or signals, published=published)
+        if recent and signals:
+            for identifier,_ in links:
+                signals.note(identifier,recent.current.get(identifier))
         new = [(external_id, href) for external_id, href in links if external_id not in page_seen]
         if links and not new:
             raise SourceError("Циан повторил страницу выдачи; сбор остановлен.")
+        if active or signals or published:
+            from .collection_plan import page_order
+            new = page_order(new, active or (), signals, published)
         for external_id, href in new:
             page_seen.add(external_id)
             yield external_id, href
@@ -1072,7 +1214,7 @@ def _search_cards(load, pages, operation, kind, search):
         time.sleep(1)
 
 
-def _live_cards(load, args, operation, kind):
+def _live_cards(load, args, operation, kind, *, active=None):
     prefix = "REMA_CIAN_LAND" if kind == "land" else "REMA_CIAN"
     searches = [None]
     if kind == "land" and not os.getenv(f"{prefix}_{operation.upper()}_URL"):
@@ -1081,7 +1223,9 @@ def _live_cards(load, args, operation, kind):
     errors = []
     for search in searches:
         try:
-            for external_id, href in _search_cards(load, args.pages, operation, kind, search):
+            for external_id, href in _search_cards(load, args.pages, operation, kind, search, active=active,
+                                                   recent=getattr(args, "cian_recent", None),
+                                                   signals=getattr(args,"catalog_signals",None)):
                 if external_id not in seen:
                     seen.add(external_id)
                     yield external_id, href
@@ -1098,7 +1242,7 @@ def _live_cards(load, args, operation, kind):
         raise SourceError(" | ".join(errors))
 
 
-def audit_records(records, destination, *, progress=None):
+def audit_records(records, destination, *, progress=None, recent=None):
     from .description_ai import FIELDS
 
     fields = tuple(dict.fromkeys((*FIELDS, "object_view", "description", "price", "price_basis", "rent_period", "source_price_per_m2",
@@ -1106,8 +1250,13 @@ def audit_records(records, destination, *, progress=None):
     report = {"complete": False, "error": None,
               "missing_meaning": "Поле не найдено в распознанных данных. Это не доказывает, что оно закрыто авторизацией.",
               "records": [], "fields": {key: {"present": 0, "missing": 0} for key in fields}}
+    paused = False
     try:
         for record in records:
+            if record.get("check_status") == STATUS_REMOVED:
+                # Снятые объявления не участвуют в проверке заполненности.
+                yield record
+                continue
             values = {key: record.get(key) for key in fields}
             for key, value in values.items():
                 report["fields"][key]["missing" if value is None or value == "" or value == [] else "present"] += 1
@@ -1119,13 +1268,30 @@ def audit_records(records, destination, *, progress=None):
         report["complete"] = True
     except SourceError as error:
         report["error"] = str(error)
+        paused = isinstance(error, SourcePaused)
+        raise
+    except (GeneratorExit, KeyboardInterrupt):
+        paused = True
         raise
     finally:
         path = PROJECT_ROOT / destination
-        path.parent.mkdir(parents=True, exist_ok=True)
         report["record_count"] = len(report["records"])
         if progress is not None:
             report["previously_saved_count"] = len(progress.skipped)
+        if recent:
+            report["recently_checked_count"] = len(recent.deferred)
         report["auth_required_count"] = sum(row.get("auth_required") is True for row in report["records"])
-        path.write_text(json.dumps(report, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
-        print(f"[cian] Отчёт по полям ({report['record_count']} объявлений): {path}")
+        if recent and recent.deferred and not report["records"] and path.is_file():
+            print(f"[cian] Карточки проверены недавно. Сохранён предыдущий отчёт по полям: {path}")
+        elif progress is not None and paused and not report["records"] and path.is_file():
+            print(f"[cian] До паузы карточек не получено. Сохранён предыдущий отчёт по полям: {path}")
+        else:
+            try:
+                write_json_atomic(path, report, indent=2)
+            except OSError as error:
+                if not paused:
+                    raise
+                # Не подменяем причину паузы и даём службе сохранить последнюю партию.
+                print(f"[cian] Не удалось сохранить отчёт по полям: {error}", flush=True)
+            else:
+                print(f"[cian] Отчёт по полям ({report['record_count']} объявлений): {path}")

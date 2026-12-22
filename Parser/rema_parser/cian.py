@@ -282,5 +282,6 @@ def collect(args, _db, *, progress=None):
     from .cian_public import audit_records, collect_public
 
     records = _collect_agent(args) if getattr(args, "cian_agent_api", False) else collect_public(
-        args, defer_screenshot=_db is not None or getattr(args, "full", False), progress=progress)
-    yield from audit_records(records, getattr(args, "cian_audit", "logs/cian-fields.json"), progress=progress)
+        args, db=_db, defer_screenshot=_db is not None or getattr(args, "full", False), progress=progress)
+    yield from audit_records(records, getattr(args, "cian_audit", "logs/cian-fields.json"), progress=progress,
+                             recent=getattr(args, "cian_recent", None))

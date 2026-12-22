@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from rema_parser import avito, cian_public, cli, media
 from rema_parser.cian_network import NetworkPause
-from rema_parser.collection_progress import MAX_AGE, service_progress
+from rema_parser.collection_progress import MAX_AGE, collection_sections, service_progress
 from tests.test_cian import card, fact
 
 
@@ -37,13 +37,13 @@ class ServiceProgressTests(unittest.TestCase):
         self.path = self.root / "logs/cian-progress.json"
         self.requests = []
 
-    def run_cian(self, pages, *, stop=None, price=5000000):
+    def run_cian(self, pages, *, stop=None, price=5000000, teaser=""):
         self.requests.clear()
 
         def load(url, selector):
             if selector == cian_public.CATALOG_READY:
                 page = int(parse_qs(urlsplit(url).query).get("p", ["1"])[0])
-                body = "".join(f'<div data-name="CardComponent"><a href="/sale/commercial/{i}/"></a></div>'
+                body = "".join(f'<div data-name="CardComponent"><a href="/sale/commercial/{i}/">{teaser}</a></div>'
                                for i in pages[page - 1])
                 return body + ('<a rel="next"></a>' if page < len(pages) else ""), url
             identifier = int(urlsplit(url).path.split("/")[-2])
@@ -55,6 +55,15 @@ class ServiceProgressTests(unittest.TestCase):
 
         with patch.object(cian_public, "open_browser", return_value=nullcontext((load, Mock()))):
             return cli._collect("cian", self.args, self.config, [])
+
+    def test_recent_cian_skipped_only_once_with_same_price_and_photos(self):
+        self.db.active_listing_urls.return_value = {"1": "https://tomsk.cian.ru/sale/commercial/1/"}
+        self.args.cian_recheck_hours = 4
+        self.db.save.return_value = 1
+        for teaser, calls in [('500 ₽', [1]), ('500 ₽', []), ('500 ₽', [1]), ('400 ₽', [1]),
+                              ('400 ₽<img src="pic">', [1]), ('нет цены', [1])]:
+            self.assertEqual(self.run_cian([[1]], teaser=teaser), 0)
+            self.assertEqual(self.requests, calls)
 
     def test_resume_uses_fresh_catalog_and_keeps_pagination_on_fully_saved_page(self):
         self.assertEqual(self.run_cian([[1, 2, 3]], stop=3), 3)
@@ -73,12 +82,105 @@ class ServiceProgressTests(unittest.TestCase):
         self.capture.side_effect = [True, NetworkPause("Пауза")]
         self.assertEqual(self.run_cian([[1, 2, 3]]), 3)
         previous = self.path.read_bytes()
+        report = Path(self.args.cian_audit)
+        previous_report = report.read_bytes()
+        self.assertEqual(json.loads(previous_report)["record_count"], 2)
         with patch.object(cian_public, "open_browser", side_effect=NetworkPause("Пауза")):
             self.assertEqual(cli._collect("cian", self.args, self.config, []), 3)
         self.assertEqual(self.path.read_bytes(), previous)
+        self.assertEqual(report.read_bytes(), previous_report)
         self.capture.side_effect = None
         self.assertEqual(self.run_cian([[1, 2, 3]]), 0)
         self.assertEqual(self.requests, [2, 3])
+        self.assertTrue(json.loads(report.read_bytes())["complete"])
+
+    def test_empty_success_replaces_previous_report_but_first_pause_is_reported(self):
+        report = Path(self.args.cian_audit)
+        self.assertEqual(self.run_cian([[1]], stop=1), 3)
+        self.assertFalse(json.loads(report.read_bytes())["complete"])
+        self.assertEqual(self.run_cian([[1, 2]], stop=2), 3)
+        self.assertEqual(self.run_cian([[1]]), 0)
+        audit = json.loads(report.read_bytes())
+        self.assertTrue(audit["complete"])
+        self.assertEqual((audit["record_count"], audit["previously_saved_count"]), (0, 1))
+
+    def test_locked_report_during_pause_keeps_old_json_and_new_progress(self):
+        self.assertEqual(self.run_cian([[1, 2]], stop=2), 3)
+        report = Path(self.args.cian_audit)
+        previous = report.read_bytes()
+        replace = Path.replace
+
+        def locked(path, target):
+            if target == report:
+                raise PermissionError("Отчёт занят")
+            return replace(path, target)
+
+        with patch.object(Path, "replace", locked):
+            self.assertEqual(self.run_cian([[1, 2, 3]], stop=3), 3)
+        self.assertEqual(report.read_bytes(), previous)
+        self.assertFalse(list(self.root.glob("*.tmp")))
+        self.assertEqual(json.loads(self.path.read_bytes())["ids"], ["1", "2"])
+
+    def test_committed_batch_survives_later_commit_failure(self):
+        def save(row, *, track_price):
+            number = int(row["external_id"])
+            if number == 6:
+                raise RuntimeError("commit")
+            self.db.pending = number % 3
+            if number == 3:
+                row["_skip_media"] = True
+            return (row["checked_at"], number)
+
+        self.db.save.side_effect = save
+        self.capture.side_effect = [media.MediaError("Нет фото"), False, True, True]
+        with self.assertRaisesRegex(RuntimeError, "commit"):
+            self.run_cian([[1, 2, 3, 4, 5, 6]])
+        self.assertEqual(json.loads(self.path.read_bytes())["ids"], ["2"])
+        self.db.save.side_effect = self.capture.side_effect = None
+        self.assertEqual(self.run_cian([[1, 2, 3, 4, 5, 6]]), 0)
+        self.assertEqual(self.requests, [1, 3, 4, 5, 6])
+
+    def test_progress_visible_after_commit_and_media_before_next_save(self):
+        def save(row, *, track_price):
+            number = int(row["external_id"])
+            if number == 3:
+                self.assertEqual(json.loads(self.path.read_bytes())["ids"], ["1", "2"])
+            self.db.pending = number % 2
+            return (row["checked_at"], number)
+
+        def capture(page, folder, name, row, version):
+            if row["external_id"] == "2":
+                self.assertFalse(self.path.exists())
+            return True
+
+        self.db.save.side_effect = save
+        self.capture.side_effect = capture
+        self.assertEqual(self.run_cian([[1, 2, 3]]), 0)
+        self.assertFalse(self.path.exists())
+
+    def test_legacy_and_later_ids_expire_independently_on_both_sites(self):
+        for source, age in MAX_AGE.items():
+            with self.subTest(source=source), patch("time.time", return_value=1000) as now:
+                progress = service_progress(self.root, source, self.args, self.config)
+                progress.path.parent.mkdir(exist_ok=True)
+                old = dict(scope=progress.scope, started=1000, ids=["1"])
+                progress.path.write_text(json.dumps(old), encoding="utf-8")
+                now.return_value += age - 1
+                progress = service_progress(self.root, source, self.args, self.config)
+                self.assertTrue(progress.should_skip("1"))
+                progress.saved.add("2")
+                progress.finish(paused=True)
+                now.return_value += 1
+                progress = service_progress(self.root, source, self.args, self.config)
+                self.assertFalse(progress.should_skip("1"))
+                self.assertTrue(progress.should_skip("2"))
+                progress.saved.add("3")
+                progress.finish(paused=True)
+                self.assertEqual(json.loads(progress.path.read_bytes())["ids"], ["2", "3"])
+                now.return_value += age - 1
+                progress = service_progress(self.root, source, self.args, self.config)
+                self.assertFalse(progress.should_skip("2"))
+                self.assertTrue(progress.should_skip("3"))
 
     def test_failed_or_rejected_cards_are_never_skipped(self):
         def save(row, *, track_price):
@@ -126,6 +228,49 @@ class ServiceProgressTests(unittest.TestCase):
             self.assertEqual(self.requests, expected)
         self.assertFalse((self.root / "logs/avito-progress.json").exists())
         self.assertEqual(self.path.read_bytes(), previous)
+
+    def test_interrupted_sources_give_each_section_a_turn_without_skipping_catalogs(self):
+        self.args.property_type = self.args.operation = "both"
+        sections = [("commercial", "sale"), ("commercial", "rent"), ("land", "sale"), ("land", "rent")]
+        self.assertEqual(list(collection_sections(self.args)), sections)
+
+        def avito_records(load, args, operation, *, kind, **kwargs):
+            requested.append((kind, operation))
+            yield dict(external_id=str(len(requested)), check_status=avito.STATUS_FOUND, notes=[],
+                       _screenshot_page=Mock())
+            raise avito.AvitoRateLimited("HTTP 429")
+
+        def cian_cards(load, args, operation, kind):
+            requested.append((kind, operation))
+            identifier = str(len(requested))
+            path = "suburban" if kind == "land" else "commercial"
+            yield identifier, f"https://tomsk.cian.ru/{operation}/{path}/{identifier}/"
+            raise NetworkPause("Пауза")
+
+        def load(url, selector):
+            return card(url=url, title="Участок" if "/suburban/" in url else "Офис",
+                        facts=fact("Площадь участка" if "/suburban/" in url else "Площадь", "50 м²")), url
+
+        for source in ("cian", "avito"):
+            requested = []
+            with self.subTest(source=source), patch.object(avito, "_records", side_effect=avito_records), \
+                    patch.object(cian_public, "_live_cards", side_effect=cian_cards), \
+                    patch.object(cian_public, "open_browser", return_value=nullcontext((load, Mock()))):
+                for index in range(4):
+                    self.assertEqual(cli._collect(source, self.args, self.config, []), 3)
+                    self.assertEqual(requested, sections[:index + 1])
+                    progress = service_progress(self.root, source, self.args, self.config)
+                    self.assertTrue(progress.should_skip(str(index + 1)))
+                    order = list(collection_sections(self.args, progress))
+                    self.assertEqual(order, sections[index + 1:] + sections[:index + 1])
+                    with patch("time.time", return_value=progress.started + MAX_AGE[source]):
+                        late = service_progress(self.root, source, self.args, self.config)
+                        self.assertFalse(late.should_skip(str(index + 1)))
+                        self.assertEqual(list(collection_sections(self.args, late)), order)
+                    progress.finish(paused=True)  # Без обработки карточек очередь не сдвигается.
+                progress.finish(paused=False)
+                fresh = service_progress(self.root, source, self.args, self.config)
+                self.assertEqual(list(collection_sections(self.args, fresh)), sections)
 
     def test_bounded_manual_and_export_runs_do_not_touch_progress(self):
         self.assertEqual(self.run_cian([[1, 2]], stop=2), 3)

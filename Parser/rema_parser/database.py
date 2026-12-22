@@ -1,5 +1,6 @@
 """Запись в PostgreSQL по sql/DB.sql."""
 import json
+from collections import Counter
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
@@ -7,9 +8,11 @@ from .description_ai import LAND_FIELDS, _apply_land_and_rooms, _current_fields,
 from .renovation import normalize_renovation_state
 from .geography import ADDRESS_COMPONENTS, address_review, validated_address
 from .materials import wall_material
+from . import market_history
 from .quality import normalize_fields
 from .standards import compatible_floors, deal_name
 from .description_ai import checked_fact
+from .rent_evidence import infer as infer_ru09_period
 from .property_types import normalize_object_type
 from .records import (
     DB_COMMIT_EVERY,
@@ -47,12 +50,19 @@ def _unchanged(previous, values):
                for key, value in values.items())
 
 
-def _matching_price_details(record, previous_price):
+def _matching_price_details(record, previous_price, source=None):
     """Условия из первого описания применимы, пока последняя цена и её условия совпадают."""
     _, _, amount, basis, period, _, _ = previous_price
     terms = price_terms(record)
     if terms is None or amount != Decimal(str(terms[0])):
         return {}
+    if (source or record.get("source")) == RU09_SOURCE and record.get("operation_kind") == "rent":
+        if record.get("price_basis") and record["price_basis"] != basis:
+            return {}
+        # При чтении новой цены с единицей перепроверяем старый вывод Qwen.
+        # Если вся единица пропущена, старые записи сохраняют прежнюю пару условий.
+        if record.get("price_basis") and not record.get("rent_period") and period != infer_ru09_period(record)[0]:
+            period = None
     return {"price_basis": basis, "rent_period": period}
 
 
@@ -243,6 +253,9 @@ class DbWriter(ListingReferences):
             raise
         self.stats = {"inserted": 0, "updated": 0, "prices": 0,
                       "deactivated": 0, "skipped": 0, "errors": 0}
+        self.skip_reasons = Counter()
+        self.previous_values = None
+        self._diagnostics = {}
 
     def find_supply(self, ext_id):
         state = self._supply_state(ext_id)
@@ -255,26 +268,53 @@ class DbWriter(ListingReferences):
             (self.id_source, str(ext_id)))
         return self.cur.fetchone()
 
-    def active_external_ids(self, operation_kind="sale", *, object_view=VIEW_COMMERCIAL):
+    def known_ids(self):
+        """Все ID площадки, включая неактивные и перешедшие в другой раздел."""
+        self.cur.execute("SELECT external_obj_id, is_active FROM market_supply WHERE id_source=%s",
+                         (self.id_source,))
+        return dict(self.cur.fetchall())
+
+    def priority_ids(self):
+        """Порядок очереди фиксируем один раз на проход. Повторно проверяем только активные ID."""
+        self.cur.execute("""
+            SELECT s.external_obj_id, q.id_supply IS NOT NULL AS suspicious
+            FROM market_supply s LEFT JOIN listing_priority q USING(id_supply)
+            WHERE s.id_source=%s AND s.is_active AND
+                  (q.id_supply IS NOT NULL OR s.date_last <= CURRENT_TIMESTAMP - interval '7 days')
+            ORDER BY suspicious DESC, s.date_last, s.id_supply
+        """,(self.id_source,))
+        return dict(self.cur.fetchall())
+
+    def active_listing_urls(self, operation_kind="sale", *, object_view=VIEW_COMMERCIAL):
         self.cur.execute(
-            "SELECT s.external_obj_id FROM market_supply s JOIN object_profile p USING (id_profile) "
+            "SELECT s.external_obj_id, s.link_url FROM market_supply s JOIN object_profile p USING (id_profile) "
             "JOIN object_type t USING (id_type) JOIN object_view v USING (id_view) "
-            "WHERE s.id_source=%s AND s.is_active AND s.operation_kind=%s AND v.name=%s",
+            "WHERE s.id_source=%s AND s.is_active AND s.operation_kind=%s AND v.name=%s "
+            "ORDER BY s.date_last NULLS FIRST, s.id_supply",
             (self.id_source, operation_kind, object_view))
-        return {r[0] for r in self.cur.fetchall()}
+        return dict(self.cur.fetchall())
+
+    def active_external_ids(self, operation_kind="sale", *, object_view=VIEW_COMMERCIAL):
+        return set(self.active_listing_urls(operation_kind, object_view=object_view))
 
     # ── запись одной проверки ──
     def save(self, rec, *, track_price=False):
+        self.previous_values = None
         if self.pending == 0:
             # Serialize batches for this source, including first sight of an external ID.
             self.cur.execute("SELECT pg_advisory_xact_lock(184617558, %s)", (self.id_source,))
         previous_stats = self.stats.copy()
         self.cur.execute("SAVEPOINT rec")
         try:
+            self._diagnostic = None
             accepted, price_version = self._save(rec)
             self.cur.execute("RELEASE SAVEPOINT rec")
+            if self._diagnostic:
+                key, state = self._diagnostic
+                self._diagnostics[key] = state
         except Exception as e:
             accepted, price_version = False, None
+            self.previous_values = None
             self.cur.execute("ROLLBACK TO SAVEPOINT rec")
             self.cur.execute("RELEASE SAVEPOINT rec")
             self._cache.clear()
@@ -330,6 +370,7 @@ class DbWriter(ListingReferences):
         if existing:
             id_supply, id_profile, latest, previous_unit = existing
             if latest > checked or (rec.get("archive_snapshot") and latest == checked):
+                self.skip_reasons["более свежая запись в БД"] += 1
                 self.stats["skipped"] += 1
                 return False, None
 
@@ -340,11 +381,17 @@ class DbWriter(ListingReferences):
                 # (не точная дата снятия на сайте, ТЗ п.3); первый раз не перезаписывается
                 self.cur.execute(
                     "UPDATE market_supply SET is_active=FALSE, verification_status=%s, "
-                    "date_last=%s, delisted_at=COALESCE(delisted_at, %s) WHERE id_supply=%s",
+                    "date_last=%s, delisted_at=COALESCE(delisted_at, %s) WHERE id_supply=%s AND is_active",
                     (STATUS_DB_CODE[STATUS_REMOVED], checked, checked, id_supply))
-                self.stats["deactivated"] += 1
+                if self.cur.rowcount:
+                    market_history.event(self.cur, id_supply, "removed", {"active": [True, False]})
+                    self.stats["deactivated"] += 1
+                else:
+                    self.cur.execute("UPDATE market_supply SET date_last=%s, verification_status=%s WHERE id_supply=%s",
+                                     (checked, STATUS_DB_CODE[STATUS_REMOVED], id_supply))
             return False, None
         if status in (STATUS_FAILED, STATUS_MAYBE_REMOVED, STATUS_UNAVAILABLE):
+            self.skip_reasons[status] += 1
             # сбой загрузки: о снятии ничего не говорит — меняем только статус
             if existing:
                 self.cur.execute("UPDATE market_supply SET verification_status=%s "
@@ -352,10 +399,12 @@ class DbWriter(ListingReferences):
             self.stats["skipped"] += 1
             return False, None
         if status != STATUS_FOUND:
+            self.skip_reasons[status or "без статуса"] += 1
             self.stats["skipped"] += 1
             return False, None
 
         if rec.get("area_m2") is None and not existing:
+            self.skip_reasons["нет площади"] += 1
             rec["notes"].append("не записано в БД: нет площади (total_area NOT NULL)")
             self.stats["skipped"] += 1
             return False, None
@@ -378,13 +427,18 @@ class DbWriter(ListingReferences):
                 ai_values[field] = None
         normalize_fields(ai_values)
         previous_profile = previous_price = None
+        before = None
+        changed_description = False
         previous = {}
         if existing:
             previous_profile = self._lock_profile(id_profile)
+            before = market_history.snapshot(self.cur, id_supply)
+            changed_description = " ".join((before["description"] or "").split()) != " ".join(
+                (rec.get("description") or "").split())
             # Читаем характеристики после блокировки профиля и вместе с ценой.
             # В старых схемах может быть несколько строк, используем первую по ID.
             self.cur.execute("""
-                SELECT j.applied_values, d.id_market_deal, d.id_deal_type, d.id_renovation,
+                SELECT s.operation_kind, j.applied_values, d.id_market_deal, d.id_deal_type, d.id_renovation,
                        d.has_nds, d.is_gab, d.monthly_income, d.renovation_state,
                        d.renovation_state_raw, d.encumbrances_legal,
                        b.id_building, b.id_material, b.building_year, b.power_kwt,
@@ -416,8 +470,8 @@ class DbWriter(ListingReferences):
             if raw_finish is None:
                 ai_values["finish_state"] = normalize_renovation_state(previous["renovation_state"])
                 ai_values["finish_state_raw"] = previous["renovation_state_raw"]
-            if applied:
-                price_details = _matching_price_details(rec, previous_price)
+            if applied and not changed_description:
+                price_details = _matching_price_details(rec, previous_price, self.source_name)
                 for field, value in applied.items():
                     # Эти значения уже хранятся в БД. Повтор первого описания может
                     # откатить более свежие данные сайта при пропуске поля.
@@ -476,6 +530,8 @@ class DbWriter(ListingReferences):
                 "operation_kind=%s, is_active=TRUE, delisted_at=NULL WHERE id_supply=%s",
                 (*supply_vals, operation, id_supply))
             self.stats["updated"] += 1
+            if changed_description:
+                enqueue(self.cur, id_supply, rec.get("description"), ai_values, replace=True)
         else:
             self._insert_row("object_profile", profile, returning="id_profile")
             id_profile = self.cur.fetchone()[0]
@@ -522,6 +578,15 @@ class DbWriter(ListingReferences):
         if extra_values:
             current = _current_fields(self.cur, id_supply, {}, self.options)
             _apply_land_and_rooms(self.cur, self, current, extra_values, self.options)
+        if existing:
+            self.previous_values = dict(operation_kind=previous["operation_kind"],
+                                        area_m2=previous_profile["total_area"], price=previous["price_amount"],
+                                        price_basis=previous["price_basis"], rent_period=previous["rent_period"],
+                                        source_price_per_m2=previous["source_price_per_m2"],
+                                        source_price_per_m2_rent_period=previous["source_price_per_m2_rent_period"])
+        from .collection_quality import price_state
+        self._diagnostic = (id_supply, rec.get("_price_state") or price_state(rec))
+        market_history.record_changes(self.cur, id_supply, before)
         return True, price_version
 
     def _save_price(self, id_supply, checked, terms, previous):
@@ -590,7 +655,16 @@ class DbWriter(ListingReferences):
         }, previous)
 
     def commit(self):
+        pending = getattr(self, "_diagnostics", None)
+        if pending:
+            from psycopg2.extras import execute_values
+            execute_values(self.cur, """INSERT INTO listing_diagnostic(id_supply,price_state) VALUES %s
+                ON CONFLICT(id_supply) DO UPDATE SET price_state=excluded.price_state
+                WHERE listing_diagnostic.price_state IS DISTINCT FROM excluded.price_state""",
+                list(pending.items()))
         self.conn.commit()
+        if pending:
+            pending.clear()
         self.pending = 0
 
     def close(self):

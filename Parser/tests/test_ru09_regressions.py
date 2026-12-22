@@ -80,6 +80,24 @@ class Ru09RegressionTests(TestCase):
             with self.subTest(engine=engine), patch.object(ru09, "etree", engine):
                 self.assertEqual(ru09.parse_listing_page(page), ({}, None))
                 self.assertEqual(ru09.parse_listing_page(page.replace("Похожие варианты", "Сдаю » Земля")), ({}, 0))
+                related = page.replace("(0)", "(Найдено 0)")
+                self.assertEqual(ru09.parse_listing_page(related), ({}, None))
+                self.assertEqual(ru09.parse_listing_page(listing("1", 1) + related), ({"1": {}}, 1))
+
+    def test_only_matching_section_can_confirm_listing_complete(self):
+        for engine in (ru09.etree, None):
+            for heading, complete in (("Сдаю»Земля", True), ("Продаю » Земля", False),
+                                      ("Сдаю » Коммерческая", False)):
+                for label, cards in (("0", {}), ("Найдено 1", {"123": {}})):
+                    page = (f'<table><tr><td class="tableh1"><a>{heading}</a>'
+                            f'<span class="realty_stat">({label})</span></td></tr></table>')
+                    if cards:
+                        page += listing("123")
+                    with self.subTest(engine=engine, heading=heading, label=label), \
+                            patch.object(ru09, "etree", engine), \
+                            patch.object(ru09, "http_get", return_value=ru09.Fetch("ok", 200, page, None)):
+                        self.assertEqual(ru09.crawl_listing(1, operation_kind="rent", object_view=ru09.VIEW_LAND),
+                                         (cards, complete))
 
     def test_inconsistent_counts_preserve_ids_and_block_removal_checks(self):
         for engine in (ru09.etree, None):

@@ -88,6 +88,17 @@ class AvitoFieldsTests(unittest.TestCase):
         doc = html(imageUrls=[foreign], images=None) + gallery
         self.assertEqual(avito._detail(doc, 'sale', URL)['avito_photo_urls'], [PHOTO, PHOTO + '-2'])
 
+    def test_partial_embedded_gallery_uses_only_matching_complete_main_gallery(self):
+        doc = html(images=[1, 2, 3], realtyLayoutUrls=[PHOTO + "-plan"])
+        gallery = ('<div data-marker="item-view/main-gallery">'
+                   f'<img src="{PHOTO}-first"><img src="{PHOTO}"></div>')
+        row = avito._detail(doc + gallery, "sale", URL)
+        self.assertEqual(row["avito_photo_urls"], [PHOTO + "-first", PHOTO, PHOTO + "-plan"])
+        mismatch = gallery.replace('src="' + PHOTO + '"', 'src="' + PHOTO + '-smaller"')
+        row = avito._detail(doc + mismatch, "sale", URL)
+        self.assertEqual(row["avito_photo_urls"], [PHOTO, PHOTO + "-plan"])
+        self.assertEqual(row["avito_expected_photos"], 3)
+
     def test_commercial_area_unit_can_be_in_the_field_label(self):
         doc = ('<h1 itemprop="name">Офис</h1><ul data-marker="item-view/item-params">'
                '<li>Общая площадь, м²: 60,5</li></ul>')

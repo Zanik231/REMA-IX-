@@ -26,7 +26,7 @@ internal sealed partial class MainWindow {
             g.Put(Txt(run.Start.ToString("dd.MM.yyyy"),14,Ink,true));
             var started=g.Put(Stack(),1);
             started.Put(Txt(run.Start.ToString("HH:mm:ss"),13));
-            if(run.Manual)started.Put(Txt(run.Remote?"На сервере":"Локально",11,Muted));
+            if(run.Recovery || run.Manual)started.Put(Txt(run.Recovery?"Повтор":run.Remote?"На сервере":"Локально",11,Muted));
             g.Put(Badge(run.State),2);
             g.Put(Txt(Paths.N(run.Total),14,Ink,true),3);
             g.Put(Txt(run.Db?Paths.N(run.Added):"—"),4);
@@ -34,10 +34,10 @@ internal sealed partial class MainWindow {
             g.Put(Icon("\uE76C",13).Right(),6);
             card.Put(Rule());
             var b=card.Put(Click(g,()=>Go("report",run),White,"#F1F8F8",6));
-            b.ToolTip=run.Label+"   "+(run.Manual?"Ручной запуск":run.Full?"Полный сбор":"Отдельный запуск");
+            b.ToolTip=run.Label+"   "+(run.Recovery?"Повторный сбор":run.Manual?"Ручной запуск":run.Full?"Полный сбор":"Отдельный запуск");
         }
         p.Put(Box(card,White,12,0,Line));
-        if(data.Runs.Count==limit) p.Put(Btn("Показать ещё",()=>{limit+=24;Refresh();},"\uE70D").Left().Gap(0,14));
+        if(data.HasMore) p.Put(Btn("Показать ещё",()=>{limit+=24;Refresh();},"\uE70D").Left().Gap(0,14));
     }
     ComboBox Choice(string[] options,int selected=0) {
         return new ComboBox{ItemsSource=options, SelectedIndex=selected, HorizontalContentAlignment=HorizontalAlignment.Left,
@@ -236,6 +236,11 @@ internal sealed partial class MainWindow {
     }
     void OpenFolder(string folder)=>Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe"),
         "\""+Path.Combine(Paths.Root,folder)+"\""));
+    void OpenMarket() {
+        var path=Path.Combine(Paths.Logs,"market","index.html");
+        if(File.Exists(path)) Start(new ProcessStartInfo(path){UseShellExecute=true});
+        else note("Отчёт ещё недоступен. Он появится после полного сбора. Для обновления из базы выполните rema.bat --market-report.");
+    }
     void Start(ProcessStartInfo psi) {
         try{Process.Start(psi);}catch{note("Не удалось открыть файл или программу. Проверьте доступ к папке парсера.");}
     }

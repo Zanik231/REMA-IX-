@@ -6,7 +6,7 @@ import json
 import shutil
 import stat
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from datetime import timezone
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -17,13 +17,16 @@ from urllib.parse import urljoin, urlsplit
 import requests
 
 from . import ru09
+from .browser_retry import retry_after_seconds
 from .cian_network import network_guard
-from .records import HTTP_TIMEOUT, RU09_SOURCE, USER_AGENT, TOMSK_TIMEZONE, SourceError, normalize_listing, now_dt, price_terms
+from . import photo_queue
+from .records import HTTP_TIMEOUT, RU09_SOURCE, USER_AGENT, TOMSK_TIMEZONE, SourceError, SourcePaused, now_dt, price_terms
 from .media_store import listing_folder, read_manifest, write_manifest, store_screenshot, preserve_file, publish_file
 from .media_store import normalize_listing as normalize_media_listing
 
 WIDTH, HEIGHT = 1024, 768
 PHOTO_LIMIT = 10
+PHOTO_NAMES = tuple(f"photo-{i:02d}.webp" for i in range(1, PHOTO_LIMIT + 1))
 PHOTO_SIZE_LIMIT = 20 * 1024 * 1024
 CIAN_SCREENSHOT_FORMAT = 'cian-print-v3'
 AVITO_SCREENSHOT_FORMAT = 'avito-card-v2'
@@ -39,21 +42,49 @@ class CardUnavailable(MediaError):
     pass
 
 
-def _nonempty(path):
+class PhotoAccessError(MediaError):
+    def __init__(self, status, delay):
+        super().__init__(f"Фотография недоступна (HTTP {status})")
+        self.delay = delay
+
+
+def _nonempty(path, *, follow_symlinks=True):
     try:
-        info = path.stat()
+        info = path.stat(follow_symlinks=follow_symlinks)
     except FileNotFoundError:
         return False
     return stat.S_ISREG(info.st_mode) and info.st_size > 0
 
 
-def _ru09_photos_ready(folder, manifest):
+def _cached_photos(folder, manifest, source, identifier):
+    """Индекс по ссылке оригинала. Позиция фотографии в галерее может измениться."""
+    photos = manifest.get("photos")
+    if (not isinstance(photos, list) or manifest.get("source", source) != source
+            or str(manifest.get("external_id", identifier)) != str(identifier)):
+        return {}
+    cached = {}
+    for item in photos:
+        if not isinstance(item, dict) or item.get("file") not in PHOTO_NAMES:
+            continue
+        url = item.get("original_url", item.get("url")) if source == "ru09" else item.get("url")
+        path = folder / item["file"]
+        if isinstance(url, str) and url and _nonempty(path, follow_symlinks=False):
+            cached[url] = item
+    return cached
+
+
+def _ru09_photos_ready(folder, manifest, record):
     photos = manifest.get("photos", [])
     if not manifest.get("photos_complete") or not isinstance(photos, list) or len(photos) > PHOTO_LIMIT:
+        return False
+    current = _record_photo_urls(record)
+    if current and len(current) != len(photos):
         return False
     for number, item in enumerate(photos, 1):
         filename = f"photo-{number:02d}.webp"
         if not isinstance(item, dict) or item.get("file") != filename or not _nonempty(folder / filename):
+            return False
+        if current and current[number - 1] != item.get("original_url", item.get("url")):
             return False
     return True
 
@@ -368,78 +399,152 @@ def _capture_source_photos(page, root, record, source):
         if source == 'avito' and record.get('avito_expected_photos', 0):
             raise MediaError('Авито: в карточке есть фотографии, но их адреса не получены.')
         return False
-    folder = root / source / identifier[-2:].zfill(2) / identifier
-    manifest_path = folder / "manifest.json"
+    folder = listing_folder(root, source, identifier)
+    expected_count = len(urls)
+    if source == "avito" and type(record.get("avito_expected_photos")) is int:
+        expected_count = min(PHOTO_LIMIT, max(expected_count, record["avito_expected_photos"]))
     try:
-        folder.mkdir(parents=True, exist_ok=True)
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            old_photos = manifest.get("photos", []) if isinstance(manifest, dict) else []
-            if not isinstance(old_photos, list):
-                old_photos = []
-        except (OSError, ValueError):
-            old_photos = []
-        existing = {item.get("file"): item.get("url") for item in old_photos if isinstance(item, dict)}
-        photos, errors, error_details, changed = [], [], [], False
-        with TemporaryDirectory(dir=folder) as tmp, requests.Session() as session:
-            session.headers.update({"User-Agent": USER_AGENT})
-            if source == "cian":
-                session._rema_network = network_guard(page)
-            for number, url in enumerate(urls, 1):
-                filename = f"photo-{number:02d}.webp"
-                target = folder / filename
-                if existing.get(filename) == url and _nonempty(target):
-                    photos.append(dict(file=filename, url=url))
-                    continue
-                try:
-                    staging = Path(tmp) / filename
-                    with _download(session, url, record["url"]) as data:
-                        _save_photo(data, staging)
-                    if page is not None and page.url != actual.geturl():
-                        raise MediaError("Страница изменилась во время загрузки фотографий.")
-                    if target.is_file():
-                        preserve_file(target, folder / 'history', 'previous-' + filename)
-                    publish_file(staging, target)
-                    photos.append(dict(file=filename, url=url))
-                    changed = True
-                except (MediaError, OSError, requests.RequestException) as error:
-                    errors.append(str(number))
-                    error_details.append(dict(file=filename, url=url, reason=str(error).splitlines()[0][:400]))
-            write_manifest(folder, source, identifier, url=record['url'], photos=photos,
-                           photos_complete=not errors and len(photos) == len(urls), expected_photos=len(urls),
-                           photo_errors=error_details, photo_urls_source=record.get('_photo_urls_source', 'live_card'))
-        if errors:
-            raise MediaError(f"Не удалось сохранить фото {label} № " + ", ".join(errors) +
-                             "; недостающие файлы будут повторены при следующем сборе.")
-        return changed
+        changed, errors = _sync_gallery(page, folder, record, source, urls, expected_count,
+                                        actual.geturl() if page is not None else None)
     except OSError as error:
         raise MediaError(f"Не удалось сохранить фотографии {label}: {error}") from error
+    if errors:
+        numbers = ", ".join(str(PHOTO_NAMES.index(item["file"]) + 1) for item in errors)
+        raise MediaError(f"Не удалось сохранить фото {label} № {numbers}. "
+                         "Недостающие файлы будут повторены при следующем сборе.")
+    if len(urls) < expected_count:
+        raise MediaError(f"Авито: получено ссылок на фото {len(urls)} из {expected_count}. "
+                         "Галерея будет проверена при следующем сборе.")
+    return changed
+
+
+def _sync_gallery(page, folder, record, source, urls, expected_count, original_page):
+    identifier = record["external_id"]
+    manifest = read_manifest(folder)
+    cached = _cached_photos(folder, manifest, source, identifier)
+    wanted = dict(zip(PHOTO_NAMES, urls))
+    ready = {name for name, url in wanted.items() if cached.get(url, {}).get("file") == name}
+    staged, errors = {}, []
+    origin = record.get("_photo_urls_source", "live_card")
+
+    def save_index():
+        nonlocal manifest
+        photos = [dict(file=name, url=url) for name, url in wanted.items() if name in ready]
+        updates = dict(url=record["url"], photos=photos, expected_photos=expected_count,
+                       photos_complete=len(photos) == expected_count,
+                       photo_errors=list(errors), photo_urls_source=origin)
+        if any(manifest.get(key) != value for key, value in updates.items()):
+            manifest = write_manifest(folder, source, identifier, **updates)
+        if errors:
+            photo_queue.enqueue(folder, source, identifier)
+
+    def publish():
+        if page is not None and page.url != original_page:
+            raise MediaError("Страница изменилась во время загрузки фотографий.")
+        # При сбое замены старый индекс не должен связывать новый файл со старой ссылкой.
+        if any((folder / name).is_file() for name in staged):
+            save_index()
+        for name, path in staged.items():
+            target = folder / name
+            try:
+                if target.is_file() and not target.is_symlink():
+                    preserve_file(target, folder / "history", "previous-" + name)
+                publish_file(path, target)
+                ready.add(name)
+            except OSError as error:
+                errors.append(dict(file=name, url=wanted[name], reason=str(error)[:400]))
+        save_index()
+
+    if len(ready) == len(wanted):
+        save_index()
+        return False, errors
+
+    folder.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=folder) as tmp, requests.Session() as session:
+        session.headers.update({"User-Agent": USER_AGENT})
+        if source == "cian":
+            session._rema_network = network_guard(page)
+        # Сначала готовим перестановки, пока все прежние файлы на месте.
+        for name, url in wanted.items():
+            if name not in ready and url in cached:
+                staged[name] = shutil.copy2(folder / cached[url]["file"], Path(tmp) / name)
+        paused = photo_queue.remaining(folder.parents[2], source)
+        try:
+            for name, url in wanted.items():
+                if name in ready or name in staged:
+                    continue
+                if paused:
+                    errors.append(dict(file=name, url=url, reason="Пауза загрузки фотографий"))
+                    continue
+                try:
+                    path = Path(tmp) / name
+                    with _download(session, url, record["url"]) as data:
+                        _save_photo(data, path)
+                    staged[name] = path
+                except (MediaError, OSError, requests.RequestException) as error:
+                    if isinstance(error, PhotoAccessError):
+                        photo_queue.pause(folder.parents[2], source, error.delay)
+                        paused = True
+                    reason = str(error) or type(error).__name__
+                    errors.append(dict(file=name, url=url, reason=reason.splitlines()[0][:400]))
+                if page is not None and page.url != original_page:
+                    raise MediaError("Страница изменилась во время загрузки фотографий.")
+        except (SourcePaused, KeyboardInterrupt):
+            try:
+                pending = ready | staged.keys() | {item["file"] for item in errors}
+                errors.extend(dict(file=name, url=url, reason="interrupted")
+                              for name, url in wanted.items() if name not in pending)
+                publish()
+            except (OSError, MediaError) as error:
+                print(f"[{source}/медиа] {identifier}: не удалось сохранить часть галереи: {error}", flush=True)
+            raise
+        publish()
+    return bool(staged), errors
 
 
 def _photo_urls(html, listing_url, external_id):
     gallery = ru09.make_soup(html).select_one(GALLERY)
     if gallery is None:
         return []
-    base = urlsplit(listing_url)
-    urls = {}
-    for node in gallery.select(".realty_detail_photo_div img"):
-        try:
-            src = urlsplit(urljoin(listing_url, node.get("src", "")))
-        except ValueError:
-            continue
-        path = PurePosixPath(src.path)
-        if ((src.scheme, src.netloc) != (base.scheme, base.netloc)
-                or path.parts[:4] != ("/", "img", "tomsk", "realty")
-                or path.parent.name != external_id):
-            continue
-        # ru09 использует тот же путь для оригинала, убирая префикс миниатюры.
-        name = path.name.removeprefix("thumb_")
-        if name:
-            urls[src._replace(path=path.with_name(name).as_posix(), fragment="").geturl()] = None
-        if len(urls) == PHOTO_LIMIT:
-            break
+    urls = _gallery_urls(ru09.gallery_sources(gallery), listing_url, external_id)
     if not urls and gallery.select_one(".realty_detail_photo_div"):
         raise MediaError("Не удалось определить ссылки на фотографии галереи.")
+    return urls
+
+
+def _record_photo_urls(record):
+    # Отсутствие галереи в ответе HTTP не доказывает удаление старых фото.
+    sources = record.get("_ru09_gallery")
+    if not sources:
+        return []
+    identifier = record["external_id"]
+    return _gallery_urls(sources, ru09.RU09_DETAIL_URL.format(id=identifier), identifier, require_all=True)
+
+
+def _gallery_urls(sources, listing_url, external_id, *, require_all=False):
+    base = urlsplit(listing_url)
+    urls = {}
+    for source in sources:
+        try:
+            if not isinstance(source, str):
+                raise ValueError
+            src = urlsplit(urljoin(listing_url, source))
+            path = PurePosixPath(src.path)
+            name = path.name.removeprefix("thumb_")
+            if ((src.scheme, src.netloc) != (base.scheme, base.netloc)
+                    or path.parts[:4] != ("/", "img", "tomsk", "realty")
+                    or path.parent.name != external_id or ".." in path.parts
+                    or name in ("", ".", "..") or "\\" in src.path):
+                raise ValueError
+        except ValueError:
+            # Неполная разметка в основном ответе не должна сокращать готовую галерею.
+            if require_all:
+                return []
+            continue
+        # ru09 использует тот же путь для оригинала, убирая префикс миниатюры.
+        urls[src._replace(path=path.with_name(name).as_posix(), fragment="").geturl()] = None
+        if len(urls) == PHOTO_LIMIT:
+            break
     return list(urls)
 
 
@@ -449,6 +554,8 @@ def _download(session, url, listing_url):
         guard.check()
     with session.get(url, headers={"Referer": listing_url}, stream=True,
                      timeout=HTTP_TIMEOUT, allow_redirects=False) as response:
+        if response.status_code in (403, 429) or (response.status_code == 503 and response.headers.get("Retry-After")):
+            raise PhotoAccessError(response.status_code, retry_after_seconds(response.headers))
         if response.status_code != 200:
             raise MediaError(f"Фотография недоступна (HTTP {response.status_code}): {url}")
         data = io.BytesIO()
@@ -466,12 +573,15 @@ def _download(session, url, listing_url):
 def _save_photo(data, path):
     from PIL import Image, ImageOps
 
-    with Image.open(data) as source:
-        photo = ImageOps.exif_transpose(source).convert("RGBA")
-        photo.thumbnail((WIDTH, HEIGHT), Image.Resampling.LANCZOS)
-        background = Image.new("RGB", photo.size, "white")
-        background.paste(photo, mask=photo.getchannel("A"))
-        background.save(path, format="WEBP", quality=72, method=6)
+    try:
+        with Image.open(data) as source:
+            photo = ImageOps.exif_transpose(source).convert("RGBA")
+            photo.thumbnail((WIDTH, HEIGHT), Image.Resampling.LANCZOS)
+            background = Image.new("RGB", photo.size, "white")
+            background.paste(photo, mask=photo.getchannel("A"))
+            background.save(path, format="WEBP", quality=72, method=6)
+    except (Image.DecompressionBombError, ValueError, SyntaxError) as error:
+        raise MediaError(f"Недопустимый размер или формат фотографии ({type(error).__name__}).") from error
 
 
 def _download_ru09_photo(session, url, listing_url, path):
@@ -598,10 +708,9 @@ def open_archive(root):
     except ImportError as error:
         raise MediaError(r"Установите зависимости снимков: scripts\install_media.bat") from error
 
-    with sync_playwright() as playwright, requests.Session() as session:
-        if not Path(playwright.chromium.executable_path).is_file():
-            raise MediaError(r"Не установлен Chromium. Выполните scripts\install_media.bat.")
-        browser = None
+    with ExitStack() as stack, requests.Session() as session:
+        playwright = browser = None
+        launch_error = None
 
         def close_browser():
             if browser is not None:
@@ -610,17 +719,25 @@ def open_archive(root):
                     browser.close()
 
         def launch_page():
-            nonlocal browser
+            nonlocal browser, playwright, launch_error
+            if launch_error:
+                raise MediaError(launch_error)
             close_browser()
             try:
+                if playwright is None:
+                    playwright = stack.enter_context(sync_playwright())
+                    if not Path(playwright.chromium.executable_path).is_file():
+                        launch_error = r"Не установлен Chromium. Выполните scripts\install_media.bat."
+                        raise MediaError(launch_error)
                 browser = playwright.chromium.launch(headless=True)
                 return browser.new_page(viewport={'width': 1366, 'height': 900}, locale="ru-RU")
             except BrowserError as error:
-                raise MediaError(f"Не запустился Chromium для снимков ru09.\n{error}") from error
+                launch_error = f"Не запустился Chromium для снимков ru09.\n{error}"
+                raise MediaError(launch_error) from error
 
         session.headers["User-Agent"] = USER_AGENT
         try:
-            yield MediaArchive(root, launch_page(), session, (BrowserError, Image.DecompressionBombError),
+            yield MediaArchive(root, None, session, (BrowserError, Image.DecompressionBombError),
                                restart_page=launch_page)
         finally:
             close_browser()
@@ -725,10 +842,17 @@ def capture_saved_screenshots(config, root, workers, limit=None):
 class MediaArchive:
     def __init__(self, root, page, session, capture_errors, *, restart_page=None):
         self.root = root
-        self.page = page
+        self._page = page
         self.session = session
         self._restart_page = restart_page
         self.capture_errors = (*capture_errors, requests.RequestException, OSError, ValueError)
+
+    @property
+    def page(self):
+        # При готовых снимках достаточно файлов архива и ссылок из основного сбора.
+        if self._page is None and self._restart_page is not None:
+            self._page = self._restart_page()
+        return self._page
 
     def capture(self, record, *, price_version=None, refresh=False):
         """Сохраняет комплект или новый снимок для записи в истории цен."""
@@ -741,7 +865,7 @@ class MediaArchive:
         old_manifest = read_manifest(folder)
         reuse_screen = (not refresh and old_manifest.get("screenshot_format") == "ru09-card-v2"
                         and _current_screenshot_ready(folder, old_manifest, screenshot))
-        if reuse_screen and _ru09_photos_ready(folder, old_manifest):
+        if reuse_screen and _ru09_photos_ready(folder, old_manifest, record):
             return False
         try:
             folder.parent.mkdir(parents=True, exist_ok=True)
@@ -766,11 +890,12 @@ class MediaArchive:
                     store_screenshot(folder, staging / screenshot, screenshot, 'ru09', record,
                                      format_name='ru09-card-v2', price_version=price_version)
                 failures = staged_manifest.get('photo_errors', [])
-                write_manifest(folder, 'ru09', external_id, photos=photos,
+                write_manifest(folder, 'ru09', external_id, url=record["url"], photos=photos,
                                photos_complete=staged_manifest.get('photos_complete', True),
                                photo_errors=failures,
                                unavailable_photos=staged_manifest.get('unavailable_photos', []))
                 if failures:
+                    photo_queue.enqueue(folder, "ru09", external_id)
                     raise MediaError(f"Не удалось загрузить фото: {len(failures)}. Остальные файлы сохранены. "
                                      f"Первая ошибка: {failures[0]['reason']}")
         except self.capture_errors as error:
@@ -816,7 +941,7 @@ class MediaArchive:
                     raise
                 print(f"[ru09/медиа] {record['external_id']}: страница потеряна. "
                       "Перезапускаю Chromium и повторяю проверку карточки.", flush=True)
-                self.page = self._restart_page()
+                self._page = self._restart_page()
 
     def _load_card(self, record, *, verify_price=False):
         listing_url = record["url"]
@@ -832,6 +957,7 @@ class MediaArchive:
             raise MediaError("В Chromium не найдена активная карточка с ожидаемым ID.")
         try:
             detail = ru09.parse_detail_html(html, object_view=record.get("object_view"),
+                                           operation_kind=record.get("operation_kind"),
                                            expected_id=external_id)
         except SourceError as error:
             raise MediaError(str(error)) from error
@@ -841,31 +967,40 @@ class MediaArchive:
         if state != "ok":
             raise MediaError("В Chromium не найдены данные карточки.")
         if verify_price:
-            detail.setdefault("operation_kind", record.get("operation_kind"))
-            if price_terms(normalize_listing(detail)) != price_terms(record):
-                raise MediaError("Цена в Chromium отличается от собранной. Снимок будет повторён при следующем сборе.")
+            actual, expected = price_terms(ru09.finalize(detail)), price_terms(record)
+            if actual != expected:
+                fields = ("сумма", "единица", "период", "ставка за м²", "период ставки")
+                changed = ", ".join(field for field, a, b in zip(fields, actual or (None,) * 5,
+                                                                  expected or (None,) * 5) if a != b)
+                raise MediaError(f"Цена в Chromium отличается от собранной ({changed}). "
+                                 "Снимок будет повторён при следующем сборе.")
         return html
 
     def _capture_files(self, record, staging, screenshot, *, verify_price):
-        html = self._render_card(record, staging / screenshot if screenshot else None, verify_price=verify_price)
         external_id, listing_url = record["external_id"], record["url"]
+        # При готовом снимке используем галерею той же проверенной карточки из основного сбора.
+        urls = _record_photo_urls(record) if screenshot is None else []
+        if not urls:
+            html = self._render_card(record, staging / screenshot if screenshot else None, verify_price=verify_price)
+            urls = _photo_urls(html, listing_url, external_id)
         photos, unavailable, failures = [], [], []
         existing_folder = _archive_folder(self.root, external_id)
-        existing = {item.get('file'): item for item in read_manifest(existing_folder).get('photos') or []
-                    if isinstance(item, dict)}
-        for number, url in enumerate(_photo_urls(html, listing_url, external_id), 1):
+        existing = _cached_photos(existing_folder, read_manifest(existing_folder), "ru09", external_id)
+        for number, url in enumerate(urls, 1):
             filename = f"photo-{number:02d}.webp"
-            saved = existing_folder / filename
-            previous = existing.get(filename) or {}
-            if previous.get('original_url', previous.get('url')) == url and _nonempty(saved):
-                shutil.copy2(saved, staging / filename)
-                item = dict(previous)
+            previous = existing.get(url)
+            if previous:
+                shutil.copy2(existing_folder / previous["file"], staging / filename)
+                item = dict(previous, file=filename)
+            elif photo_queue.remaining(self.root, "ru09"):
+                failures.append(dict(file=filename, url=url, reason="Пауза загрузки фотографий"))
+                continue
             else:
                 try:
                     item = _download_ru09_photo(self.session, url, listing_url, staging / filename)
                 except (MediaError, requests.RequestException, OSError) as error:
-                    if "HTTP 429" in str(error) or "HTTP 403" in str(error):
-                        raise
+                    if isinstance(error, PhotoAccessError):
+                        photo_queue.pause(self.root, "ru09", error.delay)
                     failures.append(dict(file=filename, url=url, reason=(str(error) or type(error).__name__)[:400]))
                     continue
                 if item is None:
@@ -905,7 +1040,7 @@ def refresh_many(root, jobs, workers=3):
                         name = _screenshot_name(folder, record, version)
                         complete = (manifest.get('screenshot_format') == 'ru09-card-v2' and
                                     _current_screenshot_ready(folder, manifest, name) and
-                                    _ru09_photos_ready(folder, manifest))
+                                    _ru09_photos_ready(folder, manifest, record))
                         if complete:
                             existing += 1
                         elif archive.capture(record, price_version=version, refresh=True):

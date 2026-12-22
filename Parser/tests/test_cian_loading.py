@@ -10,6 +10,7 @@ from playwright.sync_api import Error, TimeoutError
 
 from rema_parser import cian_public as public
 from rema_parser.cian_auth import authenticated_html, login_state
+from rema_parser.cian_network import NetworkPause, check_retry_after
 from rema_parser.records import SourceError
 
 
@@ -262,6 +263,61 @@ class CianLoadingTests(unittest.TestCase):
         page = browser_page(response(429, "25"), response(200))
         public._navigate(page, public.BASE)
         page.wait_for_timeout.assert_called_once_with(25000)
+
+    def test_service_stops_on_first_429_even_on_initial_login_page(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(public, "PROJECT_ROOT", Path(folder)), \
+                patch("rema_parser.cian_cookies.read_browser_cookies", return_value=[]), \
+                patch("playwright.sync_api.sync_playwright") as pw, patch.object(public.time, "time", return_value=100):
+            page = browser_page(response(429, "9000"))
+            launch = pw.return_value.__enter__.return_value.chromium.launch_persistent_context
+            launch.return_value.pages = [page]
+            with self.assertRaisesRegex(public.CianAccessError, "HTTP 429"):
+                with public.open_browser(login=True, service=True, collecting=True, headless=True):
+                    self.fail("Ожидалась пауза до начала обхода")
+            page.goto.assert_called_once()
+            page.wait_for_timeout.assert_not_called()
+            with patch.object(public.time, "time", return_value=7300):
+                with self.assertRaisesRegex(NetworkPause, "1800 сек"):
+                    with public.open_browser(login=True, service=True, collecting=True, headless=True):
+                        self.fail("Браузер во время паузы запускаться не должен")
+            launch.assert_called_once()
+            with patch.object(public.time, "time", return_value=9100):
+                check_retry_after(Path(folder))
+
+    def test_corrupt_pause_file_stops_before_browser_start(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(public, "PROJECT_ROOT", Path(folder)), \
+                patch("rema_parser.cian_cookies.read_browser_cookies") as cookies:
+            logs = Path(folder) / "logs"
+            logs.mkdir()
+            for value in ("{", '{"until":true}', '{"until":' + "9" * 400 + "}"):
+                (logs / "cian-pause.json").write_text(value, encoding="utf-8")
+                with self.assertRaisesRegex(NetworkPause, "cian-pause.json"):
+                    with public.open_browser(service=True, collecting=True):
+                        self.fail("Ожидалась остановка до запуска браузера")
+            cookies.assert_not_called()
+
+    def test_service_handles_date_and_unusable_retry_after(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(public, "PROJECT_ROOT", Path(folder)), \
+                patch.object(public.time, "time", return_value=1735689600):
+            for value in (None, "x" * 100, "9" * 6000):
+                page = browser_page(response(429, value))
+                with self.assertRaisesRegex(public.CianAccessError, "HTTP 429"):
+                    public._navigate(page, public.BASE, service=True)
+                page.goto.assert_called_once()
+                page.wait_for_timeout.assert_not_called()
+            page = browser_page(response(503, "Wed, 01 Jan 2025 00:01:00 GMT"))
+            with self.assertRaisesRegex(public.CianAccessError, "HTTP 503"):
+                public._navigate(page, public.BASE, service=True)
+            page.goto.assert_called_once()
+            with self.assertRaisesRegex(NetworkPause, "60 сек"):
+                check_retry_after(Path(folder))
+
+    def test_service_stops_after_repeated_transient_failure(self):
+        for error in (response(502), Error("net::ERR_CONNECTION_RESET"), TimeoutError("timeout")):
+            page = browser_page(error, error, error)
+            with self.assertRaises(NetworkPause):
+                public._navigate(page, public.BASE, service=True)
+            self.assertEqual(page.goto.call_count, 3)
 
     def test_long_or_date_retry_after_stops_collection(self):
         for value in ("120", "Sun, 29 Nov 2026 12:00:00 GMT"):

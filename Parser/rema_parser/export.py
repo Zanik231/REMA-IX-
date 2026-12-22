@@ -7,6 +7,7 @@ from io import TextIOWrapper
 from math import isfinite
 from pathlib import Path
 from xml.sax.saxutils import escape as xml_escape, quoteattr
+from .collection_output import detail
 from .settings import PROJECT_ROOT
 from .renovation import normalize_renovation_state
 from .property_types import normalize_object_type
@@ -242,7 +243,7 @@ def export_records(records, prefix):
               for record in records]
     with open(f"{report_path}.vat.json", "w", encoding="utf-8") as file:
         json.dump(report, file, ensure_ascii=False, indent=2)
-    print(f"[НДС] Отчёт по каждому объявлению: {report_path}.vat.json")
+    detail(f"[НДС] Отчёт по каждому объявлению: {report_path}.vat.json")
 
 
 def export_rows(rows, prefix, *, labels=None, fields=EXPORT_FIELDS):

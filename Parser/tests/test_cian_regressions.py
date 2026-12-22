@@ -3,6 +3,8 @@ import json
 import unittest
 from unittest.mock import patch
 
+from bs4 import BeautifulSoup
+
 from rema_parser import cian, cian_public as public
 from rema_parser.records import SourceError
 from tests.test_cian import card, fact, offer
@@ -89,6 +91,54 @@ class CianRegressionTests(unittest.TestCase):
                 extra = state({"offer": offer(bargainTerms={}), "offerPrice": label})
                 row = public.detail(card(extra=extra + '<span data-testid="price-amount">45 000 ₽</span>'), "rent")
                 self.assertEqual(row.get("rent_period"), expected)
+
+    def test_recommendations_cannot_change_the_current_offer(self):
+        for marker in ('data-name="CardComponent"', 'data-name="CommercialOfferCard"',
+                       'data-name="Recommendations"', 'data-name="SimilarOffers"', 'data-testid="recommendations"'):
+            other = f"""<article {marker}>
+                <span data-testid="price-amount">1 000 ₽/мес. с НДС</span>
+                <dl>{fact("Площадь", "99 м²")}{fact("Этаж", "9 из 10")}</dl>
+                <a href="tel:79000000000">Позвонить</a><div itemprop="description">Чужое описание</div>
+                <time itemprop="datePublished" datetime="2020-01-01"></time></article>"""
+            with self.subTest(marker=marker):
+                row = public.detail(card(offer(), extra=other), "rent")
+                self.assertEqual((row["price"], row["area_m2"], row["floor"], row["floors_total"]), (45000, 75, 2, 5))
+                for key in ("seller_phone", "date_published", "description", "has_nds"):
+                    self.assertIsNone(row.get(key), key)
+
+    def test_only_the_containing_price_block_can_supply_the_area_unit(self):
+        extra = """<div data-name="PriceInfo">1 200 ₽/год без НДС</div>
+            <div data-name="PriceInfo"><span data-testid="price-amount">1 200 ₽</span>
+            <span>за м<sup>2</sup></span><span>в месяц с НДС</span>
+            <div>Другие валюты: 18 $</div></div>"""
+        row = public.detail(card(offer(), extra=extra), "rent")
+        self.assertEqual((row["price"], row["price_basis"], row["rent_period"]), (1200, "per_sqm", "month"))
+        self.assertEqual(row["source_price_per_m2"], 1200)
+        self.assertIsNone(row["price_per_m2"])
+        self.assertIs(row["has_nds"], True)
+
+    def test_parenthesized_rate_respects_explicit_rate_and_its_own_period(self):
+        extra = """<div data-name="PriceInfo"><span data-testid="price-amount">75 000 ₽/мес.</span>
+            <span>(12 000 ₽ за м² в год)</span></div>"""
+        for facts, expected in (("", (12000, "year")), (fact("Цена за метр", "1 010 ₽/мес."), (1010, "month"))):
+            with self.subTest(facts=facts):
+                row = public.detail(card(offer(), facts=facts, extra=extra), "rent")
+                self.assertEqual((row["price"], row["rent_period"], row["price_per_m2"]), (75000, "month", 1000))
+                self.assertEqual((row["source_price_per_m2"], row["source_price_per_m2_rent_period"]), expected)
+
+    def test_crossed_out_prices_and_vat_are_ignored_without_changing_the_archive(self):
+        extra = """<del><span data-testid="price-amount">90 000 ₽ с НДС</span></del>
+            <div data-name="PriceInfo"><s>85 000 ₽ с НДС</s>
+            <span data-testid="price-amount"><strike>80 000 ₽ с НДС</strike>75 000 ₽</span> в месяц без НДС</div>
+            <div data-name="Description">Офис <del>с ремонтом</del></div>
+            <aside data-name="SimilarOffers">Другие объявления</aside>"""
+        soup = BeautifulSoup(card(offer(), extra=extra), "html.parser")
+        before = str(soup)
+        row = public.detail(soup, "rent")
+        self.assertEqual((row["price"], row["rent_period"]), (75000, "month"))
+        self.assertIs(row["has_nds"], False)
+        self.assertEqual(row["description"], "Офис с ремонтом")
+        self.assertEqual(str(soup), before)
 
     def test_empty_label_does_not_steal_the_next_value(self):
         row = public.detail(card(offer(), facts="<dt>Охрана</dt><dt>Вход</dt><dd>Нет</dd>"), "rent")

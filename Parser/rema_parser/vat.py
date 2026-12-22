@@ -2,13 +2,18 @@
 import logging
 import os
 import json
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from uuid import uuid4
 
+from .collection_output import detail
 from .records import STATUS_FOUND, now_dt, without_vat_rate
 from .settings import PROJECT_ROOT
 
 log = logging.getLogger(__name__)
+# Не отправляем фрагменты объявлений в stderr через logging.lastResort.
+# Для разбора спорных случаев есть JSONL и явная подписка на этот логгер.
+log.addHandler(logging.NullHandler())
+log.propagate = False
 
 
 @contextmanager
@@ -17,11 +22,17 @@ def collection_vat_audit(source, log_path=None):
     base = PROJECT_ROOT / log_path if log_path else PROJECT_ROOT / (os.getenv("REMA_LOG_DIR") or "logs") / (
         "collect_" + now_dt().strftime("%Y-%m-%d_%H-%M-%S") + ".log")
     path = base.with_name(f"{base.stem}.{source}.{uuid4().hex[:8]}.vat.jsonl")
-    path.parent.mkdir(parents=True, exist_ok=True)
     counts = {"с НДС": 0, "НДС не включён/не облагается": 0, "не определён": 0, "карточка не получена": 0}
-    print(f"[{source}/НДС] Отчёт: {path}", flush=True)
-    with path.open("x", encoding="utf-8") as stream:
+    # При паузе до первой карточки нет данных для отчёта.
+    with ExitStack() as stack:
+        stream = None
+
         def write(record):
+            nonlocal stream
+            if stream is None:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                stream = stack.enter_context(path.open("x", encoding="utf-8"))
+                detail(f"[{source}/НДС] Отчёт: {path}")
             found = record.get("check_status") == STATUS_FOUND
             value = record.get("has_nds") if found else None
             category = ("карточка не получена" if not found else "с НДС" if value is True
@@ -37,7 +48,8 @@ def collection_vat_audit(source, log_path=None):
         try:
             yield write
         finally:
-            print(f"[{source}/НДС] Итог: " + "; ".join(f"{key}: {count}" for key, count in counts.items()), flush=True)
+            if stream is not None:
+                detail(f"[{source}/НДС] Итог: " + "; ".join(f"{key}: {count}" for key, count in counts.items()))
 
 
 def _words(value):

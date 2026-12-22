@@ -1,5 +1,6 @@
 import concurrent.futures
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -70,6 +71,7 @@ class PerformanceTests(unittest.TestCase):
         rec['check_status'] = parsing.STATUS_FOUND
         with tempfile.TemporaryDirectory() as temp:
             with patch('sys.argv', ['parser', '--ids', '123', '--no-db', '--profile', 'profile.json']), \
+                    patch.dict(os.environ, {'REMA_LOG_DIR': temp}), \
                     patch.object(cli, 'PROJECT_ROOT', Path(temp)), \
                     patch.object(parsing, 'process_one', return_value=rec), \
                     patch.object(cli, 'DbWriter') as db:

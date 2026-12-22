@@ -41,7 +41,7 @@ class VatTests(unittest.TestCase):
         self.assertEqual([call.args[0]['has_nds'] for call in db.save.call_args_list], [True, False, None])
         self.assertEqual([row['has_nds'] for row in audit], [True, False, None])
         self.assertEqual(audit[2]['diagnostic']['status'], 'unrecognized')
-        self.assertIn('[cian/НДС] Итог:', console.getvalue())
+        self.assertNotIn('НДС', console.getvalue())
         db.close.assert_called_once()
 
     def test_main_exports_preserve_true_false_and_unknown(self):

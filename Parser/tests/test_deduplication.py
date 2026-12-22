@@ -1,8 +1,9 @@
 import os
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from rema_parser.deduplication import address_key, deduplicate, find_pairs, match_reason
+from rema_parser.deduplication import address_key, deduplicate, find_groups, find_pairs, match_reason
 from rema_parser.database import DbWriter
 from tests import test_parser as helpers
 
@@ -20,6 +21,18 @@ def offer(id=1, source='Циан', **changes):
 
 
 class MatchingTests(unittest.TestCase):
+    def test_repost_one_to_one_after_removal_on_same_site_only(self):
+        from datetime import date, timedelta
+        from rema_parser.deduplication import find_reposts
+        today = date.today()
+        old = offer(first=today-timedelta(days=60), removed=today-timedelta(days=5), active=False)
+        new = offer(2, first=today, removed=None, active=True)
+        self.assertEqual([r[:2] for r in find_reposts([new, old])], [(1, 2)])
+        self.assertFalse(find_reposts([old, new, dict(new, id=3)]))
+        self.assertFalse(find_reposts([old, dict(new, source='Авито')]))
+        self.assertFalse(find_reposts([dict(old, active=True), new]))
+        self.assertFalse(find_reposts([old, dict(new, first=today+timedelta(days=181))]))
+
     def test_area_filter_matches_exhaustive_search_at_both_tolerance_boundaries(self):
         from itertools import combinations
         from collections import Counter
@@ -67,10 +80,20 @@ class MatchingTests(unittest.TestCase):
         self.assertIsNone(match_reason(offer(description=DESCRIPTION + ' Кабинет 12.'),
                                       offer(2, 'Ру09', description=DESCRIPTION + ' Кабинет 13.')))
 
-    def test_same_source_avito_and_ambiguous_candidates_stay_separate(self):
+    def test_same_source_and_ambiguous_candidates_stay_separate(self):
         self.assertEqual(find_pairs([offer(), offer(2)]), [])
-        self.assertEqual(find_pairs([offer(), offer(2, 'Авито')]), [])
         self.assertEqual(find_pairs([offer(), offer(2, 'Ру09'), offer(3, 'Ру09')]), [])
+
+    def test_three_sites_require_direct_consensus(self):
+        rows = [offer(), offer(2, 'Авито'), offer(3, 'Ру09')]
+        self.assertEqual(find_groups(reversed(rows)), [((1, 2, 3), 'address_description')])
+        self.assertEqual(find_pairs(rows[:2]), [(1, 2, 'address_description')])
+        self.assertEqual(find_pairs(rows[1:]), [(2, 3, 'address_description')])
+        self.assertEqual(find_groups(rows + [offer(4, 'Авито')]), [])
+        # A и C имеют разные номера, B без номера совпадает с обоими по описанию.
+        rows[0]['cadastral'] = '70:21:010001:123'
+        rows[2]['cadastral'] = '70:21:010001:124'
+        self.assertEqual(find_groups(rows), [])
 
     def test_unknown_and_nonfinite_areas_do_not_match(self):
         for value in (None, 0, -1, 'NaN', 'Infinity', 'bad'):
@@ -78,6 +101,10 @@ class MatchingTests(unittest.TestCase):
 
 
 class CommandTests(unittest.TestCase):
+    def setUp(self):
+        logs = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"REMA_LOG_DIR": logs}))
+
     def test_dry_run_does_not_collect(self):
         from rema_parser import cli
         with patch('sys.argv', ['parser', '--dedup-dry-run']), \
@@ -110,6 +137,24 @@ class DedupDatabaseTests(unittest.TestCase):
     setUp = helpers.DatabaseTests.setUp
     tearDown = helpers.DatabaseTests.tearDown
     scalar = helpers.DatabaseTests.scalar
+
+    def test_avito_joins_and_leaves_existing_pair_without_loss(self):
+        config = {'dsn': os.environ['REMA_TEST_DSN'], 'options': f'-c search_path={self.schema_name}'}
+        for source in ('Авито', 'Циан', 'Ру09'):
+            writer = DbWriter(config, source_name=source)
+            try:
+                writer.save(helpers.record('123', cadastral_number='70:21:010001:123'))
+            finally:
+                writer.close()
+        self.assertEqual(len(deduplicate(config)[0][0]), 3)
+        self.assertEqual(self.scalar('SELECT count(dedup_group_id) FROM market_supply'), 3)
+        self.writer.cur.execute("UPDATE object_profile SET total_area=total_area+10 WHERE id_profile="
+                                "(SELECT id_profile FROM market_supply JOIN source_platform USING(id_source) "
+                                "WHERE name='Авито')")
+        self.writer.commit()
+        self.assertEqual(len(deduplicate(config)[0][0]), 2)
+        self.assertEqual(self.scalar('SELECT count(dedup_group_id) FROM market_supply'), 2)
+        self.assertEqual(self.scalar('SELECT count(*) FROM price_history'), 3)
 
     def test_existing_schema_migration_and_repeated_run(self):
         self.writer.cur.execute('ALTER TABLE market_supply DROP COLUMN dedup_group_id, DROP COLUMN dedup_reason')

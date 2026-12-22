@@ -77,7 +77,7 @@ internal sealed partial class MainWindow:Window {
                 data.Error=fresh.Error+" Показаны предыдущие результаты.";
             else data=fresh;
             timer.Interval=TimeSpan.FromSeconds(data.Service?.Busy==true || data.Service?.phase=="hold" ? 5 : 30);
-            if(route=="home"||route=="history"||route=="access"||route=="service"||route=="new" && !FormOpen()) Draw();
+            if(route=="home"||route=="stats"||route=="history"||route=="access"||route=="service"||route=="new" && !FormOpen()) Draw();
             if(route=="log" && (readingActive || Selected()?.Active==true)) reloadLog?.Invoke();
         } catch {data.Error="Сервер недоступен. Проверьте подключение и повторите обновление.";if(route=="home")Draw();}
         finally {fetching=false;refreshed.Text=UpdatedText();}
@@ -92,7 +92,7 @@ internal sealed partial class MainWindow:Window {
         chosen=run?.Path??""; source=site;
         Draw(false);
     }
-    Run Selected()=>data.Runs.FirstOrDefault(x=>x.Path==chosen)??data.Latest;
+    Run Selected()=>data.Runs.FirstOrDefault(x=>x.Path==chosen)??data.Latest??data.Runs.FirstOrDefault();
     Button NavItem(string id,string icon,string label,Action action,bool current=false) {
         var row=Stack(true);
         var color=current?White:"#C0CEE0";
@@ -113,6 +113,8 @@ internal sealed partial class MainWindow:Window {
         name.Put(Txt("REMA",20,White,true));name.Put(Txt("Парсер",12,Dim));
         upper.Put(Txt("МОНИТОРИНГ",10,Dim,true).Gap(14,0,0,12));
         upper.Put(NavItem("home","\uE80F","Обзор",()=>Go("home"),route=="home"));
+        upper.Put(NavItem("stats","\uE9D2","Статистика",()=>Go("stats"),route=="stats"));
+        upper.Put(NavItem("market","\uE707","Карта и рынок",OpenMarket));
         upper.Put(NavItem("service","\uE9D9","Служба",()=>Go("service"),route=="service"));
         upper.Put(NavItem("history","\uE81C","История сборов",()=>Go("history"),route=="history"||route=="report"));
         upper.Put(NavItem("log","\uE8A5","Журнал",()=>Go("log"),route=="log"));
@@ -139,7 +141,7 @@ internal sealed partial class MainWindow:Window {
             wrap.LayoutTransform=scale==1.0 ? Transform.Identity : new ScaleTransform(scale,scale);
         };
         sc.Content=wrap; content.Child=sc;
-        string heading=route=="home"?"Обзор":route=="history"?"История сборов":route=="report"?"Отчёт о сборе":
+        string heading=route=="home"?"Обзор":route=="stats"?"Статистика":route=="history"?"История сборов":route=="report"?"Отчёт о сборе":
            route=="log"?"Журнал":route=="access"?"Доступ к сайтам":route=="service"?"Служба":"Новый сбор";
         var top=wrap.Put(GridOf("* a a a").Gap(0,0,0,18));
         top.Put(Txt(heading,27,Ink,true));
@@ -150,13 +152,21 @@ internal sealed partial class MainWindow:Window {
         System.Windows.Automation.AutomationProperties.SetName(refresh,"Обновить");
         if(route!="new") top.Put(Btn("Новый сбор",()=>Go("new"),"\uE710",true).Gap(12),3);
         if(data.Error!="")wrap.Put(Box(Para(data.Error,13,"#844B0A"),"#FFF1D8",9,12).Gap(0,0,0,12));
+        if(route=="home" && data.Market!="") {
+            var alerts=GridOf("* a","a");
+            alerts.Put(Para(data.Market,13,"#115958").Mid().Gap(0,0,12));
+            alerts.Put(Btn("Карта и рынок",OpenMarket,"\uE707"),1);
+            wrap.Put(Box(alerts,"#E1F4F1",9,12).Gap(0,0,0,12));
+        }
         if(ServerView && serverMessage!="")wrap.Put(Box(Para(serverMessage,14,Ink),sending?"#E8F3FF":serverError?"#FFF1D8":"#DEF5EE",9,13).Gap(0,0,0,12));
         if(route=="home") {
             ServiceCard(wrap);
-            if(data.Service?.Manual==true)ServerReport(wrap);
+            if(data.Service?.Manual==true || data.Service?.mode=="recovery")ServerReport(wrap);
             if(data.Latest!=null) Summary(wrap,data.Latest,true);
+            else if(data.Runs.Count>0)wrap.Put(Para("В загруженной истории есть только повторные запуски. Посмотрите их в разделе «Статистика».").Gap(0,20));
             else Empty(wrap);
-        } else if(route=="history") History(wrap);
+        } else if(route=="stats") Statistics(wrap);
+        else if(route=="history") History(wrap);
         else if(route=="log") ShowLog(wrap);
         else if(route=="report") {
             wrap.Put(Btn("К истории",()=>Go("history"),"\uE72B",false,true).Left());
@@ -236,8 +246,8 @@ internal sealed partial class MainWindow:Window {
             grid.Put(Txt(s.Db?Paths.N(s.Updated):"—"),4);
             grid.Put(Txt(s.Seconds>0?Paths.Duration(s.Seconds):"—",13,Muted),5);
             grid.Put(Icon("\uE76C",13,Muted).Right(),6);
-            if(s.Bad) {
-                var msg=grid.Put(Txt(s.Note,13,s.Total>0?"#975D16":"#AE3B41").Gap(47,4,0,0),0,1);
+            if(s.Note!="") {
+                var msg=grid.Put(Txt(s.Note,13,!s.Bad||s.Total>0?"#975D16":"#AE3B41").Gap(47,4,0,0),0,1);
                 Grid.SetColumnSpan(msg,7);msg.ToolTip=s.Note;
             }
             card.Put(Rule());

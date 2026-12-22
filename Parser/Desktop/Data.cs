@@ -42,22 +42,37 @@ internal static class Paths {
 internal sealed class Source {
     public readonly string Id, Title;
     public int? Code, Count;
-    public int Added, Updated, Prices, Failed, Skipped, MediaErrors, Progress;
+    public int Added, Updated, Prices, Deactivated, Failed, Skipped, MediaErrors, Progress, Deferred, Resumed;
     public bool Db, Started, Finished;
-    public string Problem = "";
+    public string Problem = "", Pause = "", Quality = "", Network = "", SkipReasons = "";
     public double Seconds;
     public Source(string id,string title) { Id=id; Title=title; }
     public bool Bad => Code.GetValueOrDefault()!=0 || Failed>0 || MediaErrors>0 || (Finished && !Code.HasValue && Problem!="");
     public int Total => Count ?? (Db ? Added+Updated+Skipped+Failed : Progress);
+    public bool Wrote => Db && (Added>0 || Updated>0 || Deactivated>0);
+    public double? Rate => Count>0 && Seconds>0 && !double.IsInfinity(Seconds) ? 60.0*Count.Value/Seconds : (double?)null;
+    public string RateText => Rate.HasValue ? (Rate.Value<0.05?"<0,1":Rate.Value.ToString("N1",CultureInfo.GetCultureInfo("ru-RU"))) : "—";
     public string State => Bad ? (Total>0 ? "Частично" : "Ошибка") :
+        Pause!="" ? "Пауза" : Quality!="" ? "Проверить" :
         Finished ? "Успешно" : Started ? "В процессе" : "Нет данных";
     public string Note {
         get {
-            if(!Bad) return "";
+            if(Network!="") return Network;
+            if(!Bad) return (Pause+" "+Quality).Trim();
             if(Problem!="") return Problem;
             if(Failed>0) return $"Ошибок записи в базу — {Failed}";
             if(MediaErrors>0) return $"Ошибок сохранения медиа — {MediaErrors}";
             return "Код " + Code + ". Подробности в журнале сбора.";
+        }
+    }
+    public string Skips {
+        get {
+            var reasons=new List<string>();
+            if(Deferred>0)reasons.Add("Недавно проверено — "+Paths.N(Deferred));
+            if(Resumed>0)reasons.Add("Сохранено в прошлом проходе — "+Paths.N(Resumed));
+            if(SkipReasons!="")reasons.Add(SkipReasons);
+            else if(Skipped>0)reasons.Add("БД пропустила записей — "+Paths.N(Skipped));
+            return string.Join("   ·   ",reasons);
         }
     }
 }
@@ -66,32 +81,36 @@ internal sealed class Run {
     public string Path, Result="", Stage="";
     public DateTime Start, End;
     public long Length;
-    public bool Full, Manual, Active, Remote, Occupied;
+    public bool Full, Manual, Active, Remote, Occupied, Recovery;
     public bool Complete => Result!="";
     public bool Bad => Sites.Any(s=>s.Bad) || Regex.IsMatch(Result,@"=\s*[1-9]");
-    public string State => Occupied ? "Пропущен" : Active ? "Идёт сбор" : !Complete ? "Не завершён" : Bad ? "Есть ошибки" : "Успешно";
+    public string State => Occupied ? "Пропущен" : Active ? "Идёт сбор" : !Complete ? "Не завершён" :
+        Bad ? "Есть ошибки" : Sites.Any(s=>s.Quality!="") ? "Проверить" : Sites.Any(s=>s.Pause!="") ? "С паузами" : "Успешно";
     public int Total => Sites.Sum(x=>x.Total);
     public int Added => Sites.Sum(x=>x.Added);
     public int Updated => Sites.Sum(x=>x.Updated);
     public int Prices => Sites.Sum(x=>x.Prices);
     public bool Db => Sites.Any(x=>x.Db);
     public string TimeRange => Start.ToString("HH:mm") + (Active?" — сейчас":Complete?" — "+End.ToString("HH:mm"):"");
-    public string Label => Start.ToString("dd.MM.yyyy   HH:mm") + (Remote?"   ·   На сервере":Manual?"   ·   Локальный":"") + "   ·   " + State;
+    public string Label => Start.ToString("dd.MM.yyyy   HH:mm") + (Recovery?"   ·   Повтор":Remote?"   ·   На сервере":Manual?"   ·   Локальный":"") + "   ·   " + State;
     static readonly Regex Entry = new Regex(@"^\[(ru09|avito|cian)(/[^\]]+)?\]\s*(.*)", RegexOptions.Compiled);
     static readonly Regex Pair = new Regex(@"['""]([^'""]+)['""]:\s*(\d+)", RegexOptions.Compiled);
     static readonly Regex Timing = new Regex(@"^(\d+(?:\.\d+)?) сек\. Статусы:", RegexOptions.Compiled);
+    static readonly Regex Deferred = new Regex(@"^(?:Недавно проверено, без повторного запроса|Пропущено уже сохранённых карточек): (\d+)");
     static readonly Regex Issue = new Regex(@"ошибк|отклон|огранич|капч|captcha|проверку доступа|ручную проверку|не (распознан|загрузил|дождал|подтверж|удалос|открыл|удалось|найден)|для гостей|таймаут|замены архива|остановлен|пауза для|HTTP [45]\d\d|требуют входа|прерван", RegexOptions.Compiled|RegexOptions.IgnoreCase);
-    public static bool IsProblem(string line) => line.StartsWith("[REMA] Уже идёт сбор ") ||
-        Issue.IsMatch(line) && !Regex.IsMatch(line,@"ошибок[: ]+0\.?$",RegexOptions.IgnoreCase);
+    public static bool IsProblem(string line) => !line.Contains("/пауза]") && (line.StartsWith("[REMA] Уже идёт сбор ") || line.Contains("/сеть]") ||
+        Issue.IsMatch(line) && !Regex.IsMatch(line,@"ошибок[: ]+0\.?$",RegexOptions.IgnoreCase));
     public static Run Parse(string path, DateTime start, DateTime end, string data) =>
         Parse(path, start, end, new StringReader(data));
     public static Run Parse(string path, DateTime start, DateTime end, TextReader input) {
         var file=System.IO.Path.GetFileName(path);
         var run = new Run {Path=path, Start=start, End=end, Manual=file.StartsWith("manual_") || file.StartsWith("server_"), Remote=file.StartsWith("server_")};
+        run.Recovery=file.StartsWith("recovery_");
         using(var lines=input) {
             string l;
             while((l=lines.ReadLine())!=null) {
-                if(l.StartsWith("[REMA] Полный сбор.")) run.Full=true;
+                if(l.StartsWith("[REMA] Повтор площадок по расписанию.")) { run.Recovery=true;run.Full=false; }
+                if(!run.Recovery && l.StartsWith("[REMA] Полный сбор.")) run.Full=true;
                 if(l.StartsWith("[REMA] Уже идёт сбор ")) {
                     var site=run.Sites.FirstOrDefault(x=>l.Contains(" "+x.Id+"."));
                     run.Occupied=true;
@@ -108,6 +127,10 @@ internal sealed class Run {
                 var m=Entry.Match(l); if(!m.Success) continue;
                 var s=run.Sites.First(x=>x.Id==m.Groups[1].Value);
                 string sub=m.Groups[2].Value, body=m.Groups[3].Value;
+                if(sub=="/сеть") { s.Network=Paths.Clean(body);continue; }
+                if(sub=="/пропуски") { s.SkipReasons=Paths.Clean(body);continue; }
+                if(sub=="/пауза") { s.Pause=Paths.Clean(body); continue; }
+                if(sub=="/качество" && body.StartsWith("Внимание:")) { s.Quality=Paths.Clean(body); continue; }
                 if(sub=="/БД" && body.StartsWith("{")) {
                     s.Db=true; s.Started=true;
                     foreach(Match pair in Pair.Matches(body)) {
@@ -115,6 +138,7 @@ internal sealed class Run {
                         switch(pair.Groups[1].Value) {
                             case "inserted":s.Added=n;break;
                             case "updated":s.Updated=n;break;
+                            case "deactivated":s.Deactivated=n;break;
                             case "prices":s.Prices=n;break;
                             case "errors":s.Failed=n;break;
                             case "skipped":s.Skipped=n;break;
@@ -127,6 +151,12 @@ internal sealed class Run {
                     continue;
                 }
                 if(sub!="" && !sub.StartsWith("/commercial") && !sub.StartsWith("/land")) continue;
+                var deferred=Deferred.Match(body);
+                if(deferred.Success) {
+                    if(body.StartsWith("Недавно"))int.TryParse(deferred.Groups[1].Value,out s.Deferred);
+                    else int.TryParse(deferred.Groups[1].Value,out s.Resumed);
+                    continue;
+                }
                 var timing=Timing.Match(body);
                 if(timing.Success) {
                     s.Started=s.Finished=true;
@@ -174,7 +204,7 @@ internal sealed class Schedule {
                 var t=Regex.Match(line,@"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d");
                 DateTime stamp;
                 if(t.Success && DateTime.TryParseExact(t.Value,"yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture,DateTimeStyles.None,out stamp)) {
-                    if(line.Contains("Начинаю полный сбор") || line.Contains("Начинаю выборочный сбор")) {
+                    if(line.Contains("Начинаю полный сбор") || line.Contains("Начинаю выборочный сбор") || line.Contains("Начинаю повтор")) {
                         info.Start=stamp;
                         if(line.Contains("полный сбор")){info.Next=null;info.Avito=info.Cian="";}
                         info.Collecting=true;
@@ -203,22 +233,36 @@ internal sealed class Schedule {
     }
 }
 internal sealed class Snapshot {
+    internal string Market="";
     public List<Run> Runs = new List<Run>();
     public Schedule Plan=new Schedule();
     public ServerState Service;
     public Run ServerRun => Runs.FirstOrDefault(x=>System.IO.Path.GetFileName(x.Path)==Service?.log);
     public string Error="";
+    public bool HasMore;
     public DateTime Updated;
-    public Run Latest => Runs.FirstOrDefault(x=>x.Full && !x.Manual) ?? Runs.FirstOrDefault();
+    public Run Latest => Runs.FirstOrDefault(x=>x.Full && !x.Manual) ?? Runs.FirstOrDefault(x=>!x.Recovery);
+    public IEnumerable<Run> Attempts(int index) => Runs.Where(r=>r.Sites[index].Started &&
+        (r.Full || r.Recovery || r.Occupied || r.Sites[index].Db));
+    public Run LastWrite(int index) => Attempts(index).FirstOrDefault(r=>r.Sites[index].Wrote);
 }
 internal sealed class Journal {
     readonly Dictionary<string,Run> cache=new Dictionary<string,Run>();
-    static readonly Regex Name=new Regex(@"^(?:collect|manual|server)_(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})(?:_\d+)?\.log$");
+    static readonly Regex Name=new Regex(@"^(?:collect|manual|server|recovery)_(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})(?:_\d+)?\.log$");
+    internal static List<FileInfo> Recent(IEnumerable<FileInfo> entries,int limit,Snapshot snapshot) {
+        var files=entries.Where(x=>Name.IsMatch(x.Name))
+            .OrderByDescending(x=>Name.Match(x.Name).Groups[1].Value,StringComparer.Ordinal).ToList();
+        var selected=files.Take(limit).ToList();
+        // Частые повторы не должны вытеснять последний плановый запуск с главного экрана.
+        var last=files.FirstOrDefault(x=>x.Name.StartsWith("collect_"));
+        if(last!=null && !selected.Contains(last))selected.Add(last);
+        snapshot.HasMore=files.Count>selected.Count;
+        return selected;
+    }
     public Snapshot Load(int limit) {
         var snapshot=new Snapshot {Updated=Paths.Now};
         try {
-            var files = new DirectoryInfo(Paths.Logs).EnumerateFiles("*.log")
-                .Where(x=>Name.IsMatch(x.Name)).OrderByDescending(x=>Name.Match(x.Name).Groups[1].Value).Take(limit);
+            var files=Recent(new DirectoryInfo(Paths.Logs).EnumerateFiles("*.log"),limit,snapshot);
             foreach(var file in files) {
                 DateTime start;
                 if(!DateTime.TryParseExact(Name.Match(file.Name).Groups[1].Value,"yyyy-MM-dd_HH-mm-ss",
@@ -240,6 +284,9 @@ internal sealed class Journal {
         try {
             var path=Path.Combine(Paths.Service,"logs","REMAParser.out.log");
             snapshot.Plan=Schedule.Parse(Paths.Read(path,1024*1024));
+        } catch(Exception e) when(e is IOException || e is UnauthorizedAccessException) {}
+        try {
+            snapshot.Market=Paths.Read(Path.Combine(Paths.Logs,"market","summary.txt"),2048).Trim();
         } catch(Exception e) when(e is IOException || e is UnauthorizedAccessException) {}
         snapshot.Service=ServerState.Read();
         if(snapshot.Service?.NextTime!=null)snapshot.Plan.Next=snapshot.Service.NextTime;

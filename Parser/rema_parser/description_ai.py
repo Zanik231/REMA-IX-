@@ -1,21 +1,23 @@
-"""Однократное дополнение новых объявлений по их первому описанию."""
+"""Дополнение и сверка характеристик по актуальной версии описания."""
+import hashlib
 import json
 import os
 from contextlib import closing
 from datetime import date
 from decimal import Decimal
-from itertools import takewhile
 from ipaddress import ip_address
 from math import isfinite
 from time import perf_counter, sleep
 from urllib.parse import urlsplit
 
 import requests
+from . import market_history
 
 from .materials import wall_material
-from .quality import land_use, load_evidence, year_evidence, normalize_fields
+from .quality import amount_before_unit, land_use, load_evidence, year_evidence, normalize_fields
 from .standards import compatible_floors, deal_name, room_name
-from .records import VIEW_LAND, publication_timestamp, to_float
+from .records import RU09_SOURCE, VIEW_LAND, publication_timestamp, to_float
+from .rent_evidence import complete as complete_ru09_period
 from .renovation import RENOVATION_STATES
 from .property_types import normalize_object_type
 
@@ -142,8 +144,10 @@ def _debug(enabled, message):
 def ensure_queue(conn):
     """Установить добавочную схему на новой или существующей базе."""
     with conn, conn.cursor() as cur:
-        cur.execute("SELECT to_regclass('description_ai_job')")
-        if cur.fetchone()[0] is not None:
+        market_history.ensure_history(cur)
+        cur.execute("SELECT to_regclass('description_ai_job') IS NOT NULL AND "
+                    "to_regclass('description_ai_cache') IS NOT NULL")
+        if cur.fetchone()[0]:
             return
         cur.execute("SELECT pg_advisory_xact_lock(184617556, 1)")
         cur.execute("""
@@ -158,6 +162,11 @@ def ensure_queue(conn):
             );
             CREATE INDEX IF NOT EXISTS description_ai_job_pending_idx
                 ON description_ai_job (id_supply) WHERE completed_at IS NULL;
+            CREATE TABLE IF NOT EXISTS description_ai_cache (
+                cache_key TEXT PRIMARY KEY,
+                facts JSONB NOT NULL CHECK (jsonb_typeof(facts)='object'),
+                cached_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+            );
         """)
 
 
@@ -187,12 +196,21 @@ def schema_options(cur):
     return dict(cur.fetchall())
 
 
-def enqueue(cur, id_supply, description, values):
+VERIFY_FIELDS = ("floor", "floors_total", "power_kw", "building_year", "ceiling_height_m", "has_separate_entrance")
+
+
+def enqueue(cur, id_supply, description, values, *, replace=False):
     missing = missing_fields(values)
-    if description and description.strip() and missing:
+    if description and description.strip() and (missing or replace):
         cur.execute(
             "INSERT INTO description_ai_job (id_supply, first_description, fields) "
-            "VALUES (%s, %s, %s)", (id_supply, description, missing))
+            "VALUES (%s, %s, %s) ON CONFLICT (id_supply) DO UPDATE SET "
+            "first_description=EXCLUDED.first_description, fields=EXCLUDED.fields, "
+            "completed_at=NULL, retry_after=clock_timestamp(), model=NULL, applied_values='{}'",
+            (id_supply, description, list(dict.fromkeys([*missing, *VERIFY_FIELDS]))))
+    elif replace:
+        cur.execute("UPDATE description_ai_job SET completed_at=clock_timestamp(), first_description=NULL, "
+                    "applied_values='{}' WHERE id_supply=%s", (id_supply,))
 
 
 def _requeue_land_fields(cur):
@@ -419,9 +437,6 @@ def _quoted_facts(items, fragments, max_length):
 
 
 def _power_amounts(quote):
-    def trailing_digits(text):
-        return "".join(takewhile(lambda char: char in "0123456789", reversed(text)))[::-1]
-
     parts = quote.replace("kw", "квт").split("квт")
     for prefix, suffix in zip(parts, parts[1:]):
         if suffix and (suffix[0].isalnum() or suffix[0] == "_"):
@@ -432,22 +447,9 @@ def _power_amounts(quote):
         following_words = _room_words(continuation.lstrip("-–— "))
         if following_words and following_words[0] in {"ч", "час", "часа", "часов", "h", "hour", "hours"}:
             continue
-        prefix = prefix.rstrip()
-        digits = trailing_digits(prefix)
-        if not digits:
-            continue
-        before = prefix[:-len(digits)].rstrip()
-        fraction = ""
-        if len(before) >= 2 and before[-1] in ",." and before[-2] in "0123456789":
-            fraction = "." + digits
-            before, digits = before[:-1], ""
-        groups = (before + digits).split()
-        group = trailing_digits(groups.pop())
-        amount = group
-        while len(group) == 3 and groups and groups[-1].isascii() and groups[-1].isdecimal():
-            group = groups.pop()
-            amount = group + amount
-        yield Decimal(amount + fraction)
+        amount = amount_before_unit(prefix)
+        if amount is not None:
+            yield amount
 
 
 def _ceiling_applies_to_object(quote, fragments):
@@ -665,7 +667,7 @@ def extract_with_recheck(session, url, model, description, fields, timeout, *,
 
 def _current_fields(cur, id_supply, queued_fields, options):
     query = """
-        SELECT s.id_supply, s.external_obj_id, s.date_first, src.name AS source,
+        SELECT s.id_supply, s.external_obj_id, s.date_first, src.name AS source, s.description_text,
                p.id_profile, t.id_view, v.name AS object_view,
                b.id_building, d.id_market_deal, ph.id_history, l.id_land,
                s.title, s.date_publication AS date_published, s.operation_kind, s.exposure_months,
@@ -682,12 +684,14 @@ def _current_fields(cur, id_supply, queued_fields, options):
                NULLIF(dt.name, 'Не указано') AS deal_type, rt.name AS finish_type,
                d.renovation_state AS finish_state, d.has_nds, d.is_gab, d.monthly_income,
                d.encumbrances_legal AS encumbrances, ph.price_amount AS price, ph.price_basis, ph.rent_period,
+               ph.source_price_per_m2, ph.source_price_per_m2_rent_period, diag.price_state AS _price_state,
                vri.name AS land_vri, l.is_fenced AS land_fenced, l.road_access AS land_road_access,
                l.communication_package AS land_communications, l.relief_shape AS land_relief,
                EXISTS (SELECT 1 FROM object_rooms o WHERE o.id_profile=p.id_profile) AS has_rooms,
                EXISTS (SELECT 1 FROM object_rooms o WHERE o.id_profile=p.id_profile
                        AND o.floor_number IS NULL) AS missing_room_floor
         FROM market_supply s
+        LEFT JOIN listing_diagnostic diag ON diag.id_supply=s.id_supply
         LEFT JOIN source_platform src ON src.id_source=s.id_source
         JOIN object_profile p USING (id_profile)
         JOIN object_type t ON t.id_type=p.id_type
@@ -809,8 +813,20 @@ def _apply(cur, id_supply, values, queued_fields, options):
 def _apply_price(cur, current, values):
     fields = ("price", "price_basis", "rent_period")
     additions = {field: values[field] for field in fields if field in values}
+    rate_period = additions.get("rent_period")
     if values.get("operation_kind", current["operation_kind"]) == "sale":
         additions.pop("rent_period", None)
+        rate_period = None
+    elif current.get("source") == RU09_SOURCE and "rent_period" in additions:
+        # Один текст в кэше может относиться к разным ценам. Используем только
+        # актуальные поля площадки, повторно считанные под блокировкой профиля.
+        quote = dict(current, description=current.get("description_text"))
+        complete_ru09_period(quote)
+        if current.get("rent_period") or not quote.get("rent_period") or quote["rent_period"] != additions["rent_period"]:
+            additions.pop("rent_period")
+            rate_period = None
+        else:
+            rate_period = quote.get("source_price_per_m2_rent_period")
     if not additions:
         return {}
     merged = {**current, **additions}
@@ -829,7 +845,7 @@ def _apply_price(cur, current, values):
             "THEN COALESCE(source_price_per_m2_rent_period, %s) ELSE NULL END "
             "WHERE id_history=%s",
             (merged["price_basis"], merged["rent_period"],
-             additions.get("rent_period"), current["id_history"]))
+             rate_period, current["id_history"]))
     return additions
 
 
@@ -904,6 +920,37 @@ def ollama_session(url):
     return session
 
 
+# Меняем версию при изменении инструкции модели или правил проверки доказательств.
+CACHE_VERSION = 1
+
+
+def _cache_key(url, model, description, fields):
+    schema = [(key, FIELDS[key]) for key in sorted(set(fields))]
+    inputs = (CACHE_VERSION, os.getenv("REMA_OLLAMA_REVISION", ""), url, model,
+              _description_fragments(description), schema)
+    encoded = json.dumps(inputs, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _cached_extraction(cur, session, url, model, description, fields, timeout, *, debug=False):
+    from psycopg2.extras import Json
+    key = _cache_key(url, model, description, fields)
+    cur.execute("SELECT facts FROM description_ai_cache WHERE cache_key=%s", (key,))
+    hit = next(iter(cur), None)
+    # Не оставляем блокировки в процессе обращения к Ollama.
+    cur.connection.commit()
+    if hit is not None:
+        return hit[0], True
+    values, error = extract_with_recheck(session, url, model, description, fields, timeout, debug=debug)
+    if error is not None:
+        raise error
+    # В кэш попадают только проверенные факты после обоих проходов. Решения о
+    # приоритете полей и конфликтах принимаются заново в контексте каждой карточки.
+    cur.execute("INSERT INTO description_ai_cache(cache_key, facts) VALUES (%s,%s) "
+                "ON CONFLICT (cache_key) DO NOTHING", (key, Json(values)))
+    return values, False
+
+
 def process_queue(config, limit=None, *, debug=False, collection_done=None, interrupted=None):
     """Выполнить доступные задания. Сбой оставляет задание в очереди."""
     import psycopg2
@@ -911,7 +958,7 @@ def process_queue(config, limit=None, *, debug=False, collection_done=None, inte
     from .database import ensure_address_coordinates, ensure_source_price_columns
 
     url, model, timeout = ollama_settings()
-    completed = filled = failed = 0
+    completed = filled = failed = hits = 0
     _debug(debug, f"Модель: {model}. Таймаут ответа: {timeout:g} с. Подключение к PostgreSQL.")
     with closing(psycopg2.connect(**config)) as conn, ollama_session(url) as session:
         with conn.cursor() as cur:
@@ -943,9 +990,10 @@ def process_queue(config, limit=None, *, debug=False, collection_done=None, inte
             last_pass = collection_done is None or collection_done.is_set()
             with conn, conn.cursor() as cur:
                 cur.execute("""
-                    SELECT id_supply, first_description, fields FROM description_ai_job
-                    WHERE completed_at IS NULL AND retry_after <= CURRENT_TIMESTAMP
-                    ORDER BY id_supply LIMIT 1 FOR UPDATE SKIP LOCKED
+                    SELECT j.id_supply, j.first_description, j.fields FROM description_ai_job j
+                    JOIN market_supply s USING (id_supply)
+                    WHERE j.completed_at IS NULL AND j.retry_after <= CURRENT_TIMESTAMP AND s.is_active
+                    ORDER BY j.retry_after,j.id_supply LIMIT 1
                 """)
                 job = cur.fetchone()
                 if job is None:
@@ -956,23 +1004,35 @@ def process_queue(config, limit=None, *, debug=False, collection_done=None, inte
                     continue
                 id_supply, description, queued_fields = job
                 current = _current_fields(cur, id_supply, queued_fields, options)
+                latest = current.get("description_text", description)
+                if " ".join((latest or "").split()) != " ".join((description or "").split()):
+                    # Незавершённое задание от прежней версии парсера. Проверяем,
+                    # что сборщик ещё не заменил его в параллельной транзакции.
+                    cur.execute("SELECT id_supply FROM description_ai_job WHERE id_supply=%s "
+                                "AND first_description IS NOT DISTINCT FROM %s "
+                                "AND completed_at IS NULL FOR UPDATE", (id_supply, description))
+                    if cur.rowcount:
+                        enqueue(cur, id_supply, latest, current, replace=True)
+                    continue
                 listing = f"Объявление {current['external_obj_id']} (ID в БД: {id_supply})"
                 fields = missing_fields(current)
                 if set(queued_fields) <= LAND_FIELDS.keys():
                     fields = [field for field in fields if field in queued_fields]
-                _debug(debug, f"{listing}: запрос к Ollama. "
+                else:
+                    fields.extend(field for field in VERIFY_FIELDS if field in queued_fields and field not in fields)
+                _debug(debug, f"{listing}: проверка кэша. "
                        f"Описание: {len(description)} символов. Поля: {', '.join(fields)}.")
-                print(f"[Qwen] {listing}: обработка моделью {model}; таймаут запроса {timeout:g} с.", flush=True)
+                print(f"[Qwen] {listing}: модель {model}, таймаут запроса {timeout:g} с.", flush=True)
                 try:
-                    values, recheck_error = extract_with_recheck(
-                        session, url, model, description, fields, timeout, debug=debug)
-                    if recheck_error is not None:
-                        _debug(debug, "Сбой повторной проверки.")
-                        raise recheck_error
+                    values, hit = _cached_extraction(cur, session, url, model, description, fields, timeout, debug=debug)
+                    hits += int(hit)
+                    if hit:
+                        _debug(debug, f"{listing}: получены ранее проверенные факты из кэша.")
                 except (requests.RequestException, ValueError) as error:
                     cur.execute(
                         "UPDATE description_ai_job SET retry_after=clock_timestamp() + INTERVAL '1 minute' "
-                        "WHERE id_supply=%s", (id_supply,))
+                        "WHERE id_supply=%s AND first_description=%s AND completed_at IS NULL",
+                        (id_supply, description))
                     print(f"[Qwen] {listing} осталось в очереди: {error}", flush=True)
                     _debug(debug, "Следующая попытка доступна через минуту.")
                     failed += 1
@@ -980,7 +1040,30 @@ def process_queue(config, limit=None, *, debug=False, collection_done=None, inte
                         break
                     continue
 
-                applied = _apply(cur, id_supply, values, queued_fields, options) if values else {}
+                # Тот же порядок блокировок, что при сборе. Устаревший ответ
+                # не может закрыть задание, созданное во время работы модели.
+                cur.execute("SELECT p.id_profile FROM object_profile p JOIN market_supply s USING(id_profile) "
+                            "WHERE s.id_supply=%s FOR NO KEY UPDATE OF p", (id_supply,))
+                cur.execute("SELECT j.id_supply FROM description_ai_job j JOIN market_supply s USING(id_supply) "
+                            "WHERE j.id_supply=%s AND s.is_active AND j.first_description=%s "
+                            "AND j.completed_at IS NULL FOR UPDATE OF j", (id_supply, description))
+                if cur.rowcount == 0:
+                    print(f"[Qwen] {listing}: версия изменилась, ответ пропущен.", flush=True)
+                    continue
+                applied = {}
+                if values:
+                    current = _current_fields(cur, id_supply, queued_fields, options)
+                    conflicts = {k: [float(current[k]) if isinstance(current[k], Decimal) else current[k], values[k]]
+                                 for k in VERIFY_FIELDS if k in values and not is_blank(current.get(k))
+                                 and str(current[k]) != str(values[k]) and current[k] != values[k]
+                                 and not (isinstance(current[k], Decimal) and float(current[k]) == values[k])}
+                    if conflicts:
+                        market_history.event(cur, id_supply, "conflict", conflicts)
+                        print(f"[Qwen] {listing}: нужна проверка полей {', '.join(conflicts)}.", flush=True)
+                    before = market_history.snapshot(cur, id_supply)
+                    applied = _apply(cur, id_supply, values, queued_fields, options)
+                    if applied:
+                        market_history.record_changes(cur, id_supply, before, "qwen")
                 if current["object_view"] == VIEW_LAND:
                     queued_fields = list(dict.fromkeys([*queued_fields, *LAND_FIELDS]))
                 cur.execute(
@@ -1004,5 +1087,6 @@ def process_queue(config, limit=None, *, debug=False, collection_done=None, inte
                 print("[Qwen] Сбор площадок завершён. Остальная очередь сохранена; "
                       "для отдельной обработки запустите rema.bat --ai-only --ai-debug.", flush=True)
                 break
+    print(f"[Qwen] Попаданий в кэш: {hits}.")
     print(f"[Qwen] Обработано объявлений: {completed}. Заполнено полей: {filled}. Ошибок: {failed}.")
     return 5 if failed else 0

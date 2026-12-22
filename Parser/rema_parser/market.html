@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' file:; base-uri 'none'; form-action 'none'">
+<title>REMA · Карта и рынок</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#142d44;background:#f1f5f8;font:14px/1.45 "Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+header{background:#102b43;color:white}main,.head{max-width:1512px;margin:auto;padding:21px 3.5%}
+.head,.row,nav,.tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.logo{letter-spacing:2px;font-size:16px;font-weight:800;border-right:1px solid #536a7b;padding-right:20px;margin-right:6px}
+.logo:before{content:"";display:inline-block;width:7px;height:16px;background:#4ed8c0;margin-right:10px;transform:skew(-14deg)}
+h1,h2,h3,p{margin:0}h1{font-size:21px;font-weight:600}h2{font-size:17px}h3{font-size:15px}
+time{margin-left:auto;color:#bed3e5}small,.hint{font-size:12px;color:#516b81}
+button,select,input{font:inherit;color:inherit;padding:8px 12px;border:1px solid #d6e0e9;border-radius:8px;background:white;max-width:100%}
+button,select{cursor:pointer}button:hover,select:hover{border-color:#00867e}button.on{background:#0b7069;color:white;border-color:#0b7069}
+.tools{gap:8px}.tools input{min-width:135px;flex:1}.tools select{max-width:200px}
+#counts{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin:17px 0}
+#counts button{padding:13px 15px;text-align:left;border-radius:12px;color:#446079}
+#counts b{display:block;color:#112e46;font-size:26px;margin-top:3px}
+#counts button.on,#counts button.on b{color:white}#counts button:not(.on).warn b{color:#b35721}
+.panel{border:1px solid #dce5ec;background:white;border-radius:14px;overflow:hidden;min-width:0}
+.split{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(340px,1fr);gap:16px;margin:16px 0}
+.pad{padding:14px 18px}.row{justify-content:space-between;gap:8px}
+nav{gap:6px}nav button{padding:6px 12px}#alerts{background:#fff0d4;color:#834920;border-radius:9px;padding:12px 16px;margin-bottom:15px}#alerts:empty{display:none}
+#map{display:block;width:100%;height:372px;cursor:grab;touch-action:none}#map:active{cursor:grabbing}
+#card{padding:12px 18px;background:#f8fbfc;min-height:77px;border-top:1px solid #e1eaf0}
+#stats{max-height:363px;overflow:auto}#stats td:first-child{max-width:200px;white-space:normal}
+table{width:100%;border-spacing:0;text-align:left;font-size:13px}th,td{padding:11px 16px;border-bottom:1px solid #e6edf2}
+th{position:sticky;top:0;background:#f6f9fb;color:#506981;font-weight:600;white-space:nowrap;z-index:1}
+td.num,th.num{text-align:right;white-space:nowrap}td:first-child{min-width:125px}tr.pick,tr:hover{background:#effaf8}
+a,.link{color:#086962;text-decoration:none;font-weight:600}.link{padding:0;background:none;text-align:left;border:0}a:hover,.link:hover{text-decoration:underline}
+.pill{display:inline-block;padding:3px 8px;font-size:12px;border-radius:6px;background:#e1f3ee;color:#12695f;margin:3px 4px 2px 0}
+.pill.orange{background:#fff0dd;color:#9c4a15}details{margin-top:5px}summary{cursor:pointer;color:#436580}
+#items{overflow:auto}#items td{max-width:360px;vertical-align:top;overflow-wrap:anywhere}
+#items td:nth-child(3){min-width:220px}#items td:last-child{min-width:180px}
+#more{margin:15px auto;display:block}#more[hidden]{display:none}footer{margin:18px 0 32px}
+@media(max-width:1000px){.split{grid-template-columns:1fr}#counts{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:600px){time{margin-left:0}#counts{grid-template-columns:repeat(2,1fr)}.tools select{max-width:47%}#map{height:310px}.pad{padding:12px}}
+dialog{border:none;border-radius:16px;padding:0;width:min(790px,96vw);max-height:92vh;color:inherit;box-shadow:0 20px 70px #07263e33}
+dialog::backdrop{background:#0d243d85}dialog .pad+div,dialog .section{border-top:1px solid #e4ecf1}
+dialog .section{padding:16px 21px}dialog h3{margin-bottom:9px}dialog p{margin:5px 0}
+.gallery{display:flex;gap:8px;overflow-x:auto;margin:10px 0}.gallery img{height:133px;max-width:230px;border-radius:7px;object-fit:contain;background:#f4f6f7}
+.star{padding:0 5px 0 0;color:#a46812;font-size:19px;border:0;background:transparent}
+.review{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:12px}
+.review input{width:100%;margin-top:5px}#personal{margin:12px 0}#personal button,#extra button{font-size:13px}
+#inbox{color:#10665d}#trend{display:block;width:100%;height:174px}#timeline{margin:14px 0}
+#summaryBar{background:white;border:1px solid #dae7ec;border-radius:12px;margin:12px 0}
+#summaryBar:empty{display:none}.warnText{color:#a3481c}#dialogContent{overflow-wrap:anywhere}
+.twin{display:grid;grid-template-columns:1fr 1fr;gap:14px}#reviewStatus{padding:6px 0;color:#a84e15}
+#segments{display:grid;grid-template-columns:150px repeat(2,minmax(0,1fr));gap:10px;margin-bottom:14px;align-items:stretch}
+#segments button{display:grid;grid-template-columns:1fr auto;align-items:center;text-align:left;gap:4px 12px;padding:12px 16px;border-radius:12px}
+#segments button b{font-size:16px}#segments button strong{font-size:18px;grid-row:span 2;text-align:right}
+#segments button.on small{color:#d6f1ee}#segments small{font-size:12px}
+#segments select{font-weight:600;font-size:16px}
+.periodHint{background:#e7f4f3;padding:12px 14px;border-radius:10px;margin:10px 0}
+@media(max-width:1080px){#segments button{display:flex;flex-direction:column;align-items:start;gap:3px}#segments button strong{text-align:left}}
+@media(max-width:650px){#segments{grid-template-columns:1fr 1fr;gap:6px}#segments select{grid-column:span 2}#segments button{padding:10px;overflow-wrap:anywhere}#segments button b,#segments button strong{font-size:14px}}
+@media(max-width:600px){.twin{grid-template-columns:1fr}.tools select{max-width:100%}}
+#advanced{margin:10px 0;background:white;border-radius:12px;padding:10px 14px;border:1px solid #dce5ec}
+#advanced summary{font-weight:600;color:#14596a}.bounds{display:grid;grid-template-columns:repeat(auto-fit,minmax(182px,1fr));gap:14px;margin-top:12px}
+#personal nav>a{padding:5px 8px}#personal nav>a+a{border-left:1px solid #ccdce5}
+dialog>.row{position:sticky;top:0;background:white;z-index:2;border-bottom:1px solid #e4ecf1}
+dialog>.pad+div{border:0}.gallery a{flex:none}
+.bounds label{font-size:13px;font-weight:600}.bounds div{display:flex;gap:6px;margin-top:4px}.bounds input{min-width:0;width:100%;font-weight:400;padding:8px}
+#search{flex:2;min-width:min(100%,290px)}#queryInfo{margin:4px 0 0;overflow-wrap:anywhere}
+.qualityLine{display:grid;grid-template-columns:1fr minmax(156px,29%);gap:10px;border-top:1px solid #dce5e6;padding:11px 0;align-items:center}
+.qualityLine progress{width:100%;height:8px;accent-color:#b77727}
+.feedback{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:6px}
+@media(max-width:540px){.qualityLine{grid-template-columns:1fr;gap:4px}.feedback{margin-left:0}}
+#indices{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:12px 0}
+#indices div,.metrics div{background:#f1f7f8;border-radius:9px;padding:10px 12px}
+#indices b,.metrics b{display:block;font-size:17px;margin-top:3px}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(154px,1fr));gap:8px;margin:10px 0}
+.scroll{overflow:auto}.compare td{min-width:152px;vertical-align:top}.compare th:first-child{position:sticky;left:0}
+.compare th{white-space:normal}.actions{margin:10px 0}.track{margin-top:5px;font-size:12px;padding:5px 8px}
+.offer-head{font-size:16px}.comparison{width:min(1120px,96vw)}#paper{display:none}
+@media(max-width:630px){#indices{grid-template-columns:1fr 1fr}.bounds{grid-template-columns:1fr 1fr}.bounds input{padding:7px}.bounds{gap:10px}}
+@media(max-width:420px){.bounds{grid-template-columns:1fr}}
+@page{size:A4;margin:14mm}
+@media print{
+ body.printing{background:white;color:#142d44;font-size:11pt}
+ body.printing>header,body.printing>main{display:none}
+ body.printing #paper{display:block}
+ #paper h1{font-size:20pt;color:#123850;margin:10pt 0}
+ #paper h3{margin:10pt 0 5pt;break-after:avoid}
+ #paper .photos{display:grid;grid-template-columns:1fr 1fr;gap:4mm}
+ #paper img{width:100%;height:52mm;object-fit:contain;break-inside:avoid}
+ #paper p,#paper tr,#paper .metrics{break-inside:avoid}
+ #paper .metrics{grid-template-columns:repeat(3,1fr)}
+ #paper td,#paper th{padding:6px;position:static;font-size:9pt}
+ #paper .section{border-top:1px solid #d2e0e6;margin-top:10pt}
+ #paper{overflow-wrap:anywhere;print-color-adjust:exact}
+}
+#opportunities{margin:12px 0;background:#fbfefd}
+#opportunities summary{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;font-size:15px;color:#0a625e;font-weight:600}
+#opportunities summary::after{content:"Открыть ↓";font-size:13px}
+#opportunities[open] summary::after{content:"Свернуть ↑"}
+#leaders{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:10px;margin:12px 0}
+#leaders button{text-align:left;padding:14px;min-width:0;overflow-wrap:anywhere}
+#leaders strong{font-size:18px;color:#0b7069}#leaders b{display:block;margin:6px 0}
+#leaders button:first-child{border-color:#1b857b;background:#effaf8}
+#scenario{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:15px 0}
+#scenario input,.journal textarea,.journal select{display:block;width:100%;margin-top:5px}
+.journal textarea{border:1px solid #d6e0e9;border-radius:9px;min-height:90px;padding:10px;font:inherit;resize:vertical}
+.journal button{margin:10px 0}.journal small{display:block}
+#mapTools{padding:0 15px 10px}#mapTools button,#mapTools select{font-size:12px;padding:6px 9px}
+#mapMessage,#around{padding:8px 18px;font-size:13px}
+#mapMessage:empty,#around:empty{display:none}
+#around{max-height:168px;overflow:auto}#mapMessage a{margin-left:8px}
+#mapCopy{background:#ffffffeb;font-size:11px;padding:3px 7px;position:absolute;bottom:0;right:0}
+#fileMap{max-width:100%}.review label{min-width:0}#detail #dialogTitle{overflow-wrap:anywhere}
+</style>
+<header><div class="head"><div class="logo">REMA</div><h1>Карта и рынок</h1><time id="stamp"></time></div></header>
+<main>
+<div id="alerts"></div>
+<div class="row" id="personal"><nav><button id="saveFilter">Сохранить фильтр</button><select id="saved" aria-label="Сохранённые фильтры"><option value="">Мои фильтры</option></select><button id="forget" hidden>Удалить фильтр</button></nav><nav><button id="decisions">Решения в БД</button><button id="inbox">Мои уведомления</button></nav></div>
+<div id="summaryBar"></div>
+<dialog id="detail"><div class="row pad"><h2 id="dialogTitle"></h2><button id="closeDialog">Закрыть ×</button></div><div id="dialogContent"></div></dialog>
+<div id="segments" role="group" aria-label="Сделка и вид недвижимости">
+<select id="op" aria-label="Сделка"><option value="sale">Продажа</option><option value="rent">Аренда</option></select>
+<button id="commercial"></button><button id="land"></button>
+</div>
+<div class="tools">
+<select id="site" aria-label="Площадка"></select><select id="district" aria-label="Район"></select>
+<select id="type" aria-label="Тип"></select>
+<select id="purpose" aria-label="Назначение земли" hidden><option value="">Любое назначение</option><option value="Не определено">Не определено</option></select>
+<select id="age" aria-label="Давность проверки"><option value="">Любая давность</option><option value="24">От суток</option><option value="72">От 3 дней</option><option value="168">От недели</option></select>
+<select id="matchMode" aria-label="Режим поиска"><option value="">По словам</option><option value="semantic">По смыслу</option></select>
+<input id="search" aria-label="Поиск" maxlength="250" placeholder="Адрес, ID или склад до 150 тыс. в месяц"><button id="reset">Сбросить</button>
+</div>
+<div id="queryInfo" class="hint" aria-live="polite"></div>
+<details id="advanced">
+<summary id="filterCaption">Бюджет, площадь, этаж и другие условия</summary>
+<div class="bounds" id="bounds"></div>
+<div class="row actions"><nav><button id="pickCenter">Выбрать центр на карте</button><button id="clearCenter">Снять радиус</button></nav><span id="centerInfo" class="hint"></span></div>
+<input id="center" type="hidden">
+<div class="hint">Бюджет за весь объект, при аренде за месяц. Если значение неизвестно, объект не проходит фильтр. Площадь земли также в м².</div>
+</details>
+<div id="counts"></div>
+<details class="panel pad" id="opportunities">
+ <summary><span>Инвестиционный подбор</span><small id="bestHint"></small></summary>
+ <div id="scenario"></div>
+ <div class="row"><nav><button id="todayOnly">За сутки</button><button id="allOffers">Все предложения</button></nav>
+ <nav><button id="scoreMethod">Как считается балл</button><button id="forecasts">Проверка прогнозов</button></nav></div>
+ <div id="leaders"></div><small id="scenarioHint"></small>
+</details>
+<div class="row"><nav id="extra"></nav><div class="hint" id="stale"></div></div>
+<div class="split">
+<section class="panel">
+<div class="row pad"><h2 id="geo"></h2><nav><button id="heat">Тепловая карта</button><button id="minus" aria-label="Отдалить">−</button><button id="plus" aria-label="Приблизить">+</button><button id="fit">Все точки</button></nav></div>
+<div id="legend" class="hint" style="padding:0 18px 9px" hidden></div>
+<nav id="mapTools"><button id="polygon">Выделить область</button><button id="finishPoly" hidden>Замкнуть</button><button id="backPoly" hidden>Шаг назад</button><button id="clearPoly" hidden>Снять выделение</button>
+<button id="streets">Улицы и инфраструктура</button><button id="loadLayer">Открыть GeoJSON</button>
+<input id="fileMap" type="file" accept=".json,.geojson" hidden><button id="clearLayer" hidden>Скрыть слой</button>
+<input id="polygonValue" type="hidden"></nav>
+<div id="mapMessage" role="status"></div>
+<div style="position:relative"><canvas id="map" aria-label="Карта объявлений. Выбрать объект можно также в таблице"></canvas>
+<span id="mapCopy" hidden>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a></span></div>
+<div id="around"></div>
+<div id="card"></div>
+</section>
+<section class="panel">
+<div class="row pad"><h2>Аналитика</h2><select id="group" aria-label="Группировка"><option value="district">По районам</option><option value="zone">По микрорайонам</option><option value="street">По улицам</option><option value="building">По зданиям</option><option value="type">По типам</option><option value="days">По сроку экспозиции</option></select></div>
+<div class="pad" style="padding-top:0" id="median"></div><div id="stats"></div>
+<p class="hint pad">Учитываются активные объекты, проверенные менее недели назад. Сомнительные цены исключены. Из дублей взята самая свежая подходящая карточка. Медиана не учитывает условные цены и аренду без периода.</p>
+</section>
+</div>
+<section class="panel pad" id="timeline">
+<div class="row"><div><h2>Динамика рынка</h2><div class="hint" id="trendHint"></div></div>
+<nav><select id="metric" aria-label="Показатель динамики"><option value="unit">Медиана за м²</option><option value="count">Активные объекты</option></select>
+<select id="period" aria-label="Период"><option value="7">Неделя</option><option value="30" selected>Месяц</option><option value="90">Квартал</option><option value="365">Год</option></select></nav></div>
+<div id="indices"></div><div class="hint">Изменение медианной ставки и медиана изменений у тех же объектов. Для сравнения нужно минимум пять пар. Доля пар рассчитана от большей выборки.</div>
+<canvas id="trend" aria-label="График ежедневных наблюдений"></canvas></section>
+<section class="panel">
+<div class="row pad"><h2 id="title"></h2><select id="sort" aria-label="Сортировка"><option value="recent">Недавно проверенные</option><option value="old">Сначала устаревшие</option><option value="unit">Дешевле за м²</option><option value="days">Дольше в продаже или аренде</option><option value="score">Сначала низкая оценка</option><option value="gap">Ниже медианы</option></select></div>
+<div id="items"></div><button id="more">Показать ещё 50</button>
+</section>
+<footer class="hint">События с начала дня по Томску. В карточках доступна вся сохранённая история цен и изменений. Срок экспозиции отсчитывается от публикации или первого наблюдения. Давность считается от последней успешной проверки. Географическая сетка и подписи построены по координатам объявлений. Внешние ссылки открываются отдельно.</footer>
+<div class="hint">Геокодирование адресов при подключённом сервисе <a href="https://www.geoapify.com/" target="_blank" rel="noopener noreferrer">Geoapify</a> · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a></div>
+<div class="hint" id="archiveStatus"></div>
+</main>
+<article id="paper"></article>
+<script>
+"use strict";
+const data=/*DATA*/;
+const $=id=>document.getElementById(id);
+const fmt=(n,d=0)=>n==null?'—':n.toLocaleString('ru-RU',{maximumFractionDigits:d});
+const el=(tag,text,cls)=>{let n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n};
+const button=(text,action,cls)=>{let n=el('button',text,cls);n.onclick=action;return n};
+const labels={all:'Активные',new:'Новые',drop:'Цена снизилась',returned:'Вернулись',check:'Проверить',removed:'Сняты',repost:'Перепубликации',edit:'Изменения',conflict:'Расхождения Qwen',qwen:'Заполнено Qwen'};
+const keys={active:'Активно',title:'Заголовок',description:'Описание',operation:'Сделка',object_type:'Тип',view:'Вид',area:'Площадь',floor:'Этаж',ceiling:'Высота',cadastral:'Кадастр',entrance:'Отдельный вход',address:'Адрес',vat:'НДС',finish:'Отделка',income:'Доход',gab:'ГАБ',year:'Год',power:'Мощность',floors:'Этажность',security:'Охрана',price:'Цена',basis:'Единица',period:'Период',rate:'Цена за м²',rate_period:'Период ставки',floors_total:'Этажность',building_year:'Год',power_kw:'Мощность',ceiling_height_m:'Высота',has_separate_entrance:'Отдельный вход'};
+Object.assign(keys,{latitude:'Широта',longitude:'Долгота',date:'Публикация',form:'Форма объекта',material:'ID материала',deal:'ID сделки'});
+const val=x=>x==null?'—':typeof x==='number'?fmt(x,6):({true:'Да',false:'Нет',total:'Всего',per_sqm:'За м²',year:'Год',month:'Месяц',sale:'Продажа',rent:'Аренда'})[x]||String(x);
+const categories={commercial:'Коммерческая',land:'Земля'};
+let category=categories.commercial;
+const segmentName=c=>c===categories.land?'Земля':'Помещения';
+const divisor=c=>c===categories.land?100:1;
+const per=c=>c===categories.land?'сотку':'м²';
+const units=(c=category,op=$('op').value)=>'₽/'+per(c)+(op==='rent'?' в мес.':'');
+const rate=x=>x.unit==null?null:x.unit*divisor(x.category);
+const price=x=>rate(x)==null?'—':fmt(rate(x),2)+' '+units(x.category,x.op);
+const surface=x=>x.area==null?'—':x.category===categories.land?fmt(x.area/100,4)+' сот.':fmt(x.area,2)+' м²';
+const pinned=r=>Number.isFinite(r.lat)&&Math.abs(r.lat)<85&&Number.isFinite(r.lon)&&Math.abs(r.lon)<=180;
+function link(label,url){let a=el('a',label);a.href=url;a.target='_blank';a.rel='noopener noreferrer';return a}
+function external(r){
+ try {let u=new URL(r.url);if(u.protocol==='https:'&&['avito.ru','cian.ru','ru09.ru'].some(d=>u.hostname===d||u.hostname.endsWith('.'+d)))return link(r.site+' · '+r.ext,u.href)}catch{}
+ return el('span',r.site+' · '+r.ext)
+}
+let tab='all',rows=[],limit=50;
+/*TOOLS*/
+$('stamp').textContent=data.stamp+'  ·  Томск (UTC+7)';
+$('alerts').textContent=data.notices.join('   •   ');
+for(let [k,label] of Object.entries({site:'Все площадки',district:'Все районы'})){
+ $(k).add(new Option(label,''));for(let v of [...new Set(data.rows.map(x=>x[k]).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru')))$(k).add(new Option(v,v))
+}
+function median(numbers){
+ const a=numbers.filter(x=>x!=null).sort((a,b)=>a-b),i=a.length>>1;
+ return !a.length?null:a.length%2?a[i]:(a[i-1]+a[i])/2
+}
+function grid(root,headers){
+ let t=el('table'),h=t.createTHead().insertRow();headers.forEach((v,i)=>h.append(el('th',v,root==='stats'&&i?'num':'')));
+ $(root).replaceChildren(t);return t.createTBody()
+}
+function selectCategory(c,keepType=false){
+ category=c;
+ $('purpose').hidden=c!==categories.land;
+ $('group').querySelector('[value=building]').disabled=c===categories.land;
+ if(c===categories.land&&$('group').value==='building')$('group').value='street';
+ $('purpose').value='';
+ $('group').querySelector('[value=type]').textContent=c===categories.land?'По назначению':'По типам';
+ const types=$('type'),previous=types.value;
+ types.replaceChildren(new Option('Все типы',''));
+ const names=data.rows.filter(r=>r.category===c).map(r=>r.type).filter(Boolean);
+ for(const name of [...new Set(names)].sort((a,b)=>a.localeCompare(b,'ru')))types.add(new Option(name,name));
+ if(keepType&&names.includes(previous))types.value=previous;
+ $('metric').options[0].text='Медиана за '+per(c);
+ $('sort').querySelector('[value=unit]').textContent='Дешевле за '+per(c);
+}
+function segmentOverview(){
+ for(const [id,c] of Object.entries(categories)){
+  const b=$(id),unique=new Map();
+  for(const r of data.rows)if(r.category===c&&r.op===$('op').value&&eligible(r)&&!unique.has(r.grp||r.id))unique.set(r.grp||r.id,r);
+  const prices=[...unique.values()].map(rate).filter(v=>v!=null);
+  b.classList.toggle('on',category===c);b.setAttribute('aria-pressed',String(category===c));
+  b.replaceChildren(el('b',segmentName(c)),el('strong',fmt(median(prices),2)+' '+units(c)),el('small','Медиана рынка · с ценой '+fmt(prices.length)));
+  b.title='Медиана по всем районам и площадкам до применения фильтров'
+ }
+}
+function analytics(){
+ let unique=new Map();
+ for(let r of rows)if(eligible(r)&&!unique.has(r.grp||r.id))unique.set(r.grp||r.id,r);
+ let a=[...unique.values()],u=a.map(rate),unit=units();
+ let m=el('b',fmt(median(u),2)+' '+unit);m.style.fontSize='23px';
+ $('median').replaceChildren(m,el('div','Объектов '+fmt(a.length)+' · с ценой '+fmt(u.filter(x=>x!=null).length),'hint'));
+ let groups=new Map(),mode=$('group').value;
+ for(let r of a){
+  let k=mode==='days'?r.days<30?'До 30 дней':r.days<90?'30–89 дней':r.days<180?'90–179 дней':'От 180 дней':
+        mode==='type'&&category===categories.land?r.purpose||'Не определено':groupValue(r,mode);
+  if(!groups.has(k))groups.set(k,[]);groups.get(k).push(r)
+ }
+ let body=grid('stats',[mode==='days'?'Экспозиция':mode==='type'?(category===categories.land?'Назначение':'Тип'):({zone:'Микрорайон',street:'Улица',building:'Здание'})[mode]||'Район','Всего',unit,'Дней']);
+ for(let [k,g] of [...groups].sort((a,b)=>b[1].length-a[1].length)){
+  let tr=body.insertRow(),cell=tr.insertCell();groupCell(cell,g[0],mode,k);
+  tr.append(el('td',fmt(g.length),'num'),el('td',fmt(median(g.map(rate)),2),'num'),el('td',fmt(median(g.map(x=>x.days)),1),'num'))
+ }
+ if(!a.length)$('stats').append(el('p','Нет объектов, подходящих для расчёта','pad'))
+}
+function changes(node,fields){
+ for(let [k,pair] of Object.entries(fields))node.append(el('div',(keys[k]||k)+(pair?' · '+pair.map(val).join(' → '):' изменено')))
+}
+function sortedRows(){
+ let list=rows.slice(),order=$('sort').value;
+ if(order==='recent')searchSort(list);
+ if(order==='invest')list.sort((a,b)=>(opportunity(b)?.score??-1)-(opportunity(a)?.score??-1));
+ if(order==='old')list.reverse();
+ if(order==='unit')list.sort((a,b)=>(a.unit??Infinity)-(b.unit??Infinity));
+ if(order==='days')list.sort((a,b)=>b.days-a.days);
+ if(order==='gap')list.sort((a,b)=>(b.gap??-Infinity)-(a.gap??-Infinity));
+ if(order==='score')list.sort((a,b)=>a.score-b.score);
+ if(order==='yield')list.sort((a,b)=>(b.income?.yield_pct??-Infinity)-(a.income?.yield_pct??-Infinity));
+ return list
+}
+function table(){
+ let list=sortedRows();
+ $('title').textContent=labels[tab]+' · '+fmt(list.length);
+ let body=grid('items',['Объявление','Объект','Адрес и заголовок','Цена за '+per(category),'Проверка','События']);
+ for(let r of list.slice(0,limit)){
+  let tr=body.insertRow(),a=tr.insertCell();a.append(star(r),button(r.site+' · '+r.ext,()=>openOffer(r),'link offer'),el('div',r.tags.includes('transient')?'Временно недоступно':r.active?'Экспозиция '+r.days+' дн.':'Снято','hint'));
+  if(r.repost)a.append(el('div','Ранее № '+r.repost,'hint'));
+  a.append(compareButton(r));
+  journalBadge(a,r);
+  tr.insertCell().append(el('b',r.purpose||r.type),el('div',surface(r),'hint'));
+  tr.insertCell().append(pinned(r)?button(r.address,()=>selectPoint(r,true),'link'):el('span',r.address),el('div',r.title,'hint'));
+  let p=tr.insertCell();p.append(el('b',price(r)));
+  if(total(r)!=null)p.append(el('div',amount(r,total(r)),'hint'));
+  if(r.income)p.append(el('div','Доходность '+fmt(r.income.yield_pct,1)+'%','pill'));
+  const rank=opportunity(r);if(rank)p.append(el('div','Индекс '+rank.score+' / 100','hint'));
+  if(r.unit==null&&priceLabels[r.price_state])p.append(el('div',priceLabels[r.price_state],'hint'));
+  if(r.tags.includes('missing_period'))p.append(button('Уточнить период',()=>openOffer(r),'link'),el('div',fmt(r.price,2)+' ₽'+(r.basis==='per_sqm'?'/м²':''),'hint'));
+  if(r.reference&&r.gap!=null)p.append(el('div',fmt(Math.abs(r.gap),1)+'% '+(r.gap>=0?'ниже':'выше')+' медианы · '+r.peers+' аналогов','hint'));
+  if(r.drop)p.append(el('div',r.drop.map(n=>fmt(n,2)).join(' → ')+' ₽'+(r.drop_basis==='per_sqm'?'/м²':'')+(r.drop_period==='year'?' в год':r.drop_period==='month'?' в мес.':''),'hint'));
+  let v=tr.insertCell();v.append(el('div',r.checked),el('span',r.hours+' ч назад','pill'+(r.hours>=24?' orange':'')));
+  if(r.score!=null)v.append(el('br'),button(r.score+' / 100',()=>openOffer(r),'link'));
+  let c=tr.insertCell();for(let tag of r.tags)c.append(el('span',labels[tag],'pill'+(['check','conflict','suspect','stale'].includes(tag)?' orange':'')));
+  if(!r.reviewed)changes(c,r.flags);
+  if(r.tags.includes('check'))c.append(el('br'),button('Разобрать →',()=>openOffer(r),'link'));
+  if(r.history.length){
+   let d=el('details');d.append(el('summary','История · '+r.history.length));
+   for(let [t,k,fields] of r.history){d.append(el('b',t+' · '+labels[k]));changes(d,fields)}c.append(d)
+  }
+ }
+ if(!list.length)$('items').append(el('p','Совпадений нет. Измените условия поиска.','pad'));
+ $('more').hidden=list.length<=limit
+}
+
+// Проекция Меркатора, центр и масштаб в градусах долготы.
+const canvas=$('map'),ctx=canvas.getContext('2d'),merc=y=>180/Math.PI*Math.asinh(Math.tan(y*Math.PI/180));
+let points=[],cx=85,cy=merc(56.48),scale=2000,drag=null,targets=[],selected=null;
+function fit(){
+ let x1=Infinity,x2=-Infinity,y1=Infinity,y2=-Infinity;
+ for(let r of points){x1=Math.min(x1,r.lon);x2=Math.max(x2,r.lon);y1=Math.min(y1,merc(r.lat));y2=Math.max(y2,merc(r.lat))}
+ if(points.length){
+  cx=(x1+x2)/2;cy=(y1+y2)/2;
+  scale=Math.max(.1,Math.min(30000,(canvas.clientWidth-98)/Math.max(x2-x1,.0001),(canvas.clientHeight-85)/Math.max(y2-y1,.0001)))
+ }
+ draw()
+}
+function draw(){
+ const w=canvas.clientWidth,h=canvas.clientHeight,dpr=window.devicePixelRatio||1;
+ canvas.width=w*dpr;canvas.height=h*dpr;ctx.scale(dpr,dpr);
+ ctx.fillStyle='#e7f1f1';ctx.fillRect(0,0,w,h);targets=[];
+ const X=lon=>(lon-cx)*scale+w/2,Y=lat=>(cy-merc(lat))*scale+h/2;
+ let step=Math.pow(10,Math.floor(Math.log10(100/scale)));
+ while(step*scale<91)step*=2;
+ ctx.fillStyle='#607f85';ctx.strokeStyle='#c9dede';ctx.font='11px Segoe UI';ctx.beginPath();
+ for(let i=Math.ceil((cx-w/2/scale)/step);X(i*step)<=w;i++){
+  let x=X(i*step);ctx.moveTo(x,0);ctx.lineTo(x,h);ctx.fillText(fmt(i*step,5)+'°',x+4,h-7)
+ }
+ let bottom=Math.atan(Math.sinh((cy-h/2/scale)*Math.PI/180))*180/Math.PI;
+ for(let i=Math.ceil(bottom/step);i*step<89.99&&Y(i*step)>=0;i++){
+  let y=Y(i*step);ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.fillText(fmt(i*step,5)+'°',6,y-5)
+ }
+ ctx.stroke();ctx.textAlign='center';ctx.textBaseline='middle';
+ drawLayers(ctx,X,Y,w,h);
+ drawRadius(ctx,X,Y);
+ if(!points.length){$('legend').textContent='';ctx.font='15px Segoe UI';ctx.fillText('Нет объявлений с координатами',w/2,h/2);return}
+ if(heat){heatmap(ctx,X,Y,w,h);return}
+ let cells=new Map(),areas=new Map();
+ for(let r of points){
+  let x=X(r.lon),y=Y(r.lat);
+  if(x<0||x>w||y<0||y>h)continue;
+  let k=Math.floor(x/65)+','+Math.floor(y/46);
+  if(!cells.has(k))cells.set(k,[]);cells.get(k).push(r);
+  let name=scale<1200?r.town:r.district;
+  if(!areas.has(name))areas.set(name,[0,0,0]);
+  let a=areas.get(name);a[0]+=x;a[1]+=y;a[2]++
+ }
+ // На границах соседних ячеек центры групп могут совпадать.
+ let pins=[];
+ for(let items of cells.values()){
+  let a=items.slice(),x,y;
+  for(;;){
+   x=a.reduce((s,r)=>s+X(r.lon),0)/a.length;y=a.reduce((s,r)=>s+Y(r.lat),0)/a.length;
+   let i=pins.findIndex(p=>Math.abs(p.x-x)<(a.length===1?35:18)+(p.a.length===1?35:18)&&Math.abs(p.y-y)<35);
+   if(i<0)break;
+   a=a.concat(pins.splice(i,1)[0].a)
+  }
+  pins.push({x,y,a})
+ }
+ ctx.font='600 13px Segoe UI';ctx.fillStyle='#456971';let used=[];
+ for(let [name,[sx,sy,n]] of [...areas].sort((a,b)=>b[1][2]-a[1][2])){
+  if(!name)continue;
+  for(let [dx,dy] of [[0,-31],[0,31],[-102,0],[102,0],[0,-60],[0,60],[-130,-34],[130,-34],[-164,0],[164,0]]){
+   let x=sx/n+dx,y=sy/n+dy;
+   if(x<72||x>w-72||y<12||y>h-21||used.some(([a,b])=>Math.abs(x-a)<145&&Math.abs(y-b)<24)
+       ||pins.some(p=>Math.abs(x-p.x)<98&&Math.abs(y-p.y)<27))continue;
+   ctx.fillText(name,x,y,138);used.push([x,y]);break
+  }
+ }
+ for(let {a,x,y} of pins){
+  let multi=a.length>1,unit=rate(a[0]);
+  let label=multi?fmt(a.length):unit==null?'—':unit>=1000000?fmt(unit/1000000,1)+' млн':unit>=1000?fmt(unit/1000,1)+' тыс.':fmt(unit,1);
+  ctx.font='600 12px Segoe UI';let width=Math.max(multi?32:34,ctx.measureText(label).width+14);
+  let height=multi?32:24;
+  ctx.fillStyle=a.includes(selected)?'#a24817':multi?'#183a55':'#087b70';ctx.strokeStyle='#fff';ctx.lineWidth=2;
+  ctx.beginPath();ctx.roundRect(x-width/2,y-height/2,width,height,multi?16:6);ctx.fill();ctx.stroke();
+  ctx.fillStyle='white';ctx.fillText(label,x,y);targets.push({x,y,width,height,a})
+ }
+}
+function selectPoint(r,move=false){
+ selected=r;
+ nearby(r);
+ let card=$('card');
+ card.replaceChildren(external(r),el('b','  ·  '+price(r)+'  ·  '+surface(r)),el('div',r.address+' · '+(r.title||'')));
+ card.append(button('Карточка объекта',()=>openOffer(r),'link'),' · ',link('Открыть на уличной карте ↗','https://www.openstreetmap.org/?mlat='+r.lat+'&mlon='+r.lon+'#map=17/'+r.lat+'/'+r.lon));
+ card.append(' · ',button('Искать рядом',()=>setCenter(r.lat,r.lon),'link'));
+ if(move){cx=r.lon;cy=merc(r.lat);scale=40000;canvas.scrollIntoView({block:'center',behavior:'smooth'})}
+ draw()
+}
+function zoom(f,x=canvas.clientWidth/2,y=canvas.clientHeight/2){
+ let next=Math.min(3000000,Math.max(1,scale*f));
+ cx+=(x-canvas.clientWidth/2)*(1/scale-1/next);cy-=(y-canvas.clientHeight/2)*(1/scale-1/next);
+ scale=next;draw()
+}
+canvas.onwheel=e=>{e.preventDefault();zoom(e.deltaY<0?1.5:1/1.5,e.offsetX,e.offsetY)};
+canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=[e.offsetX,e.offsetY,cx,cy]};
+canvas.onpointermove=e=>{if(drag){cx=drag[2]-(e.offsetX-drag[0])/scale;cy=drag[3]+(e.offsetY-drag[1])/scale;draw()}};
+canvas.onpointercancel=()=>drag=null;
+canvas.onpointerup=e=>{
+ if(!drag)return;
+ const moved=Math.hypot(e.offsetX-drag[0],e.offsetY-drag[1]);drag=null;if(moved>5)return;
+ if(drawing)return addVertex(e.offsetX,e.offsetY);
+ if(picking){
+  const y=cy-(e.offsetY-canvas.clientHeight/2)/scale;
+  return setCenter(Math.atan(Math.sinh(y*Math.PI/180))*180/Math.PI,cx+(e.offsetX-canvas.clientWidth/2)/scale)
+ }
+ let hit=targets.slice().reverse().find(p=>Math.abs(e.offsetX-p.x)<=p.width/2&&Math.abs(e.offsetY-p.y)<=p.height/2);
+ if(!hit)return;
+ if(hit.a.length===1)return selectPoint(hit.a[0]);
+ selected=null;$('around').replaceChildren();
+ cx+=(hit.x-canvas.clientWidth/2)/scale;cy-=(hit.y-canvas.clientHeight/2)/scale;zoom(3);
+ let s=el('select');s.setAttribute('aria-label','Объект в группе');s.add(new Option('Объявления в группе · '+hit.a.length,''));
+ hit.a.forEach((r,i)=>s.add(new Option(r.address+' · '+price(r)+' · '+r.ext,i)));
+ s.onchange=()=>{if(s.value!=='')selectPoint(hit.a[s.value])};$('card').replaceChildren(s)
+};
+$('plus').onclick=()=>zoom(2);$('minus').onclick=()=>zoom(.5);$('fit').onclick=fit;
+new ResizeObserver(draw).observe(canvas);
+function refresh(){
+ let filters=filterState();describeQuery(filters);semanticHint(filters);
+ if(picking)filters.radiusMax='';
+ segmentOverview();
+ if($('op').value!=='rent'&&['missing_period','period_hint'].includes(tab))tab='all';
+ let base=data.rows.filter(r=>matches(r,filters));
+ let pass=(r,k)=>k==='all'?r.active:r.tags.includes(k);
+ $('counts').replaceChildren();$('extra').replaceChildren();
+ const rental=$('op').value==='rent'?['missing_period','period_hint']:[];
+ for(let [i,k] of ['all','new','drop','returned','check','removed','fav','deal','valuation_conflict','priced_high','valued','disputed',...rental,'similar','repost','edit','conflict','done','suspect','stale','combined','long','approved','suggestions','multi_lot','site_conflict','geo_approx','transient','reactivated','real_drop','rebound','photo_check','notes'].entries()){
+  let count=fmt(base.filter(r=>pass(r,k)).length);
+  let n=button(labels[k],()=>{tab=k;refresh()},tab===k?'on':k==='check'?'warn':'');
+  if(i<6){n.append(el('b',count));$('counts').append(n)}else{n.append(' · '+count);$('extra').append(n)}
+ }
+ $('stale').textContent='Без проверки  ·  '+[24,72,168].map(h=>'от '+({24:'суток',72:'3 дней',168:'недели'})[h]+' — '+fmt(base.filter(r=>r.active&&r.hours>=h).length)).join('   /   ');
+ rows=base.filter(r=>pass(r,tab));points=rows.filter(pinned);limit=50;selected=null;
+ $('geo').textContent='На карте  '+fmt(points.length)+' из '+fmt(rows.length);
+ $('card').replaceChildren(el('b','Цена за '+per(category)+($('op').value==='rent'?' в месяц':'')),el('div','Зелёный ярлык показывает ставку, тёмный круг — число объявлений. Нажмите на группу для увеличения.','hint'));
+ $('around').replaceChildren();updatePolygon();updateLeaders();fit();analytics();table();drawIndices();drawTrends();unread();compareCount()
+}
+for(const name of [...new Set(data.rows.map(r=>r.purpose).filter(Boolean))].sort())$('purpose').add(new Option(name,name));
+for(let id of filterKeys)$(id).oninput=refresh;
+$('search').oninput=()=>{inferSegment();refresh()};
+$('reset').onclick=()=>{for(let id of [...filterKeys,'saved'])if(id!=='op')$(id).value='';stopPicking();stopPolygon();$('forget').hidden=true;tab='all';refresh()};
+$('sort').onchange=table;$('group').onchange=analytics;$('more').onclick=()=>{limit+=50;table()};
+if(!data.rows.some(r=>r.op==='sale'&&r.active)&&data.rows.some(r=>r.op==='rent'))$('op').value='rent';
+for(let [id,c] of Object.entries(categories))$(id).onclick=()=>{
+ if(category===c)return;
+ selectCategory(c);$('saved').value='';$('forget').hidden=true;tab='all';refresh()
+};
+selectCategory(data.rows.some(r=>r.category===categories.commercial&&r.active)||!data.rows.some(r=>r.category===categories.land)?categories.commercial:categories.land);
+refresh()
+</script></html>

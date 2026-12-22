@@ -30,11 +30,46 @@ class CianNetworkTests(unittest.TestCase):
     def test_busy_before_browser(self):
         args = SimpleNamespace(service=True)
         with patch.object(network.CianNetwork, "configured", return_value=network.CianNetwork(25565)), \
-                patch.object(network, "_system_tool", return_value=PLAYING), \
+                patch.object(network, "_system_tool", return_value=PLAYING), patch.object(network.time, "sleep"), \
                 patch("rema_parser.cian_cookies.read_browser_cookies") as cookies:
             with self.assertRaisesRegex(network.NetworkPause, "Minecraft"):
                 list(cian_public.collect_public(args))
             cookies.assert_not_called()
+
+    def test_short_port_probe_requires_two_idle_checks_before_navigation(self):
+        guard = network.CianNetwork(25565)
+        guard.confirm_connection = True
+        page = Mock(_rema_network=guard)
+        page.goto.return_value.status = 200
+        with patch.object(network, "_system_tool", side_effect=[PLAYING, IDLE, IDLE, b""]) as system, \
+                patch.object(network.time, "sleep", side_effect=lambda _: page.goto.assert_not_called()) as sleep:
+            cian_public._navigate(page, cian_public.BASE, service=True)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [2, 5])
+        self.assertEqual([call.args[0] for call in system.call_args_list],
+                         ["netstat.exe", "netstat.exe", "netstat.exe", "wevtutil.exe"])
+        page.goto.assert_called_once()
+
+    def test_reconnection_network_reset_or_unknown_state_prevents_request(self):
+        for replies in ([PLAYING, PLAYING], [PLAYING, IDLE, PLAYING], [PLAYING, b""],
+                        [PLAYING, IDLE, IDLE, b"<Event/>"]):
+            guard = network.CianNetwork(25565)
+            guard.confirm_connection = True
+            page = Mock(_rema_network=guard)
+            with self.subTest(replies=replies), patch.object(network, "_system_tool", side_effect=replies), \
+                    patch.object(network.time, "sleep"), self.assertRaises(network.NetworkPause):
+                cian_public._navigate(page, cian_public.BASE, service=True)
+            page.goto.assert_not_called()
+
+    def test_short_connection_forces_fresh_event_check_after_wait(self):
+        guard = network.CianNetwork(25565)
+        guard.confirm_connection = True
+        page = Mock(_rema_network=guard)
+        with patch.object(network, "_system_tool", side_effect=[IDLE, b"", PLAYING, IDLE, IDLE, b"<Event/>"]), \
+                patch.object(network.time, "monotonic", side_effect=[100, 103, 110]), patch.object(network.time, "sleep"):
+            guard.check()
+            with self.assertRaisesRegex(network.NetworkPause, "NDIS"):
+                cian_public._navigate(page, cian_public.BASE, service=True)
+        page.goto.assert_not_called()
 
     def test_guard_applies_to_retries_and_chromium(self):
         guard = network.CianNetwork(25565)

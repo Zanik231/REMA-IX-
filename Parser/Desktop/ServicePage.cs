@@ -29,7 +29,7 @@ internal sealed partial class MainWindow {
         var run=data.ServerRun;
         var row=GridOf("* a a a");
         var caption=state.mode=="trial"?"Проба на сервере":state.mode=="write"?"Выборочный сбор на сервере":
-                    state.mode=="full"?"Полный сбор по команде":"Сбор по расписанию";
+                    state.mode=="recovery"?"Повторный сбор площадок":state.mode=="full"?"Полный сбор по команде":"Сбор по расписанию";
         var desc=row.Put(Stack());
         desc.Put(Txt(caption,15,Ink,true));
         if(run!=null) {

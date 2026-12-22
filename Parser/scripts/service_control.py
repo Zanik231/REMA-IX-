@@ -34,7 +34,14 @@ def collection_options(options, request, log):
     """Сформировать параметры на основе текущей версии CLI в процессе сбора."""
     opts = copy(options)
     opts.log = str(log)
-    if not request or request["mode"] == "full":
+    if not request:
+        return opts
+    if request["mode"] == "recovery":
+        from rema_parser.recovery import configure
+        return configure(opts, request)
+    if request["mode"] == "full":
+        opts.ru09_recheck_hours = 0
+        opts.cian_recheck_hours = 0
         return opts
     opts.full = False
     opts.source = request["source"]
@@ -55,6 +62,7 @@ def collection_options(options, request, log):
 
 class ServiceControl:
     def __init__(self, root, resume_at=None):
+        self.root = root
         self.directory = root / "logs" / "desktop"
         self.status = self.directory / "state.json"
         self.request = self.directory / "request.json"
@@ -112,6 +120,8 @@ class ServiceControl:
         return None
 
     def wait(self, due):
+        from rema_parser.recovery import pending, take_due
+        jobs = pending(self.root,include_reserved=True)
         while (remaining := (due - tomsk()).total_seconds()) > 0:
             item = self.take()
             if item and tomsk() < due:
@@ -122,6 +132,14 @@ class ServiceControl:
                 self.publish("hold", due, **dict(last, id=item["id"]))
                 time.sleep(60)
                 self.publish("idle", due, **last)
+            elif jobs and min(jobs.values()) <= time.time() and tomsk() < due:
+                # Команды оператора и очередной полный сбор имеют приоритет.
+                recovery = take_due(self.root, jobs)
+                if recovery:
+                    return recovery
+                # У отдельной площадки срок мог сдвинуться. Не теряем остальные задания.
+                jobs = {key: max(stamp,time.time()+60) for key, stamp in
+                        pending(self.root,include_reserved=True).items()}
             else:
                 time.sleep(min(1, remaining))
         return None
@@ -129,8 +147,9 @@ class ServiceControl:
     def begin(self, request, due):
         stamp = tomsk().strftime("%Y-%m-%d_%H-%M-%S_%f")
         mode = request["mode"] if request else "schedule"
-        manual = mode in ("trial", "write")
-        name = ("server_" if manual else "collect_") + stamp + ".log"
+        manual = mode in ("trial", "write", "recovery")
+        prefix = "recovery_" if mode == "recovery" else "server_" if manual else "collect_"
+        name = prefix + stamp + ".log"
         self.publish("manual" if manual else "full", due if manual else None,
                      id=request["id"] if request else "", mode=mode, log=name)
         if request and self.failed:

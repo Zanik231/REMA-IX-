@@ -3,24 +3,29 @@ import json
 import os
 import time
 from collections import defaultdict
-from contextlib import ExitStack, contextmanager
-from email.utils import parsedate_to_datetime
+from contextlib import ExitStack, contextmanager, suppress
+from functools import partial
 from math import ceil, isfinite
 from datetime import datetime, timedelta
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
 import requests
 from bs4 import BeautifulSoup, NavigableString
 
+from .browser_retry import TEMPORARY_HTTP, retry_after_seconds, transient_navigation_error
+from .collection_progress import collection_sections, write_json_atomic
+from .delisting import ListingReview
 from .performance import measurements
 from .property_types import OBJECT_TYPES, type_key
+from .quality import land_use
+from .land_purpose import named_use
 from .media import MediaError, capture_browser_media, capture_avito_photos, _avito_photo_url
 from .records import (
     HTTP_TIMEOUT, STATUS_FOUND, STATUS_REMOVED, TOMSK_TIMEZONE, USER_AGENT, SourceError, SourcePaused,
-    _number_and_unit, area_unit_code,
-    new_listing, normalize_listing, operations, parse_price, parse_price_block, sanitize_text,
+    _number_and_unit, area_unit_code, building_measurements,
+    new_listing, normalize_listing, operations, parse_price_block, remove_old_prices, sanitize_text,
+    unsupported_rent_period,
     address_fields, to_float, to_int, PROPERTY_VIEWS, VIEW_LAND, property_kinds, listing_pages,
 )
 from .settings import PROJECT_ROOT
@@ -47,20 +52,6 @@ class AvitoRateLimited(SourcePaused):
 _browser_resume_at = 0.0
 
 
-def _retry_after_seconds(headers):
-    raw = headers.get("retry-after", headers.get("Retry-After", "")).strip()
-    if raw.isascii() and raw.isdecimal() and len(raw) <= 9:
-        return int(raw)
-    if raw and len(raw) < 100:
-        try:
-            stamp = parsedate_to_datetime(raw)
-            if stamp.tzinfo is not None:
-                return max(0, ceil(stamp.timestamp() - time.time()))
-        except (ValueError, TypeError, OSError, OverflowError):
-            pass
-    return 0
-
-
 def _pause_path():
     # Локальный каталог установки, даже если журнал сбора перенесён на сетевой диск.
     return PROJECT_ROOT / 'logs/avito-pause.json'
@@ -74,27 +65,18 @@ def _read_pause():
             return until, attempts, state["requested"]
     except FileNotFoundError:
         return 0, 0, False
-    except (OSError, KeyError, TypeError, ValueError, OverflowError):
+    except (OSError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
         pass
     raise AvitoRateLimited("Не удалось прочитать logs/avito-pause.json. Запрос к Авито не отправлен.")
 
 
 def _save_pause(delay, attempts, requested):
-    path = _pause_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=path.parent, delete=False) as file:
-        staging = Path(file.name)
-    try:
-        staging.write_text(json.dumps(dict(until=time.time() + delay, attempts=attempts,
-                                           requested=requested)), encoding="utf-8")
-        os.replace(staging, path)
-    finally:
-        staging.unlink(missing_ok=True)
+    write_json_atomic(_pause_path(), dict(until=time.time() + delay, attempts=attempts, requested=requested))
 
 
 def _browser_limit(status, headers, *, service=False, ip_problem=False):
     global _browser_resume_at
-    delay = _retry_after_seconds(headers)
+    delay = retry_after_seconds(headers)
     requested = delay > 0
     persisted = False
     if service and (status == 429 or ip_problem or requested):
@@ -111,6 +93,8 @@ def _browser_limit(status, headers, *, service=False, ip_problem=False):
     if delay and (requested or not persisted):
         _browser_resume_at = max(_browser_resume_at, time.monotonic() + delay)
     reason = "Авито ограничил частоту запросов" if status == 429 else "Авито требует проверки доступа"
+    if status in TEMPORARY_HTTP:
+        reason = "Авито временно недоступен"
     if ip_problem:
         reason = "Авито сообщил об ограничении доступа с IP сервера"
     wait = f" Сайт запросил паузу на {delay} сек." if requested else ""
@@ -122,11 +106,12 @@ def _browser_limit(status, headers, *, service=False, ip_problem=False):
 
 def _check_browser_pause(*, service=False):
     remaining = _browser_resume_at - time.monotonic()
-    until, _, requested = _read_pause()
+    until, attempts, requested = _read_pause()
     if service or requested:
         remaining = max(remaining, until - time.time())
     if remaining > 0:
-        raise AvitoRateLimited(f"Пауза для Авито. Осталось {ceil(remaining)} сек. Запрос не отправлен.")
+        raise AvitoRateLimited(f"Пауза для Авито. Осталось {ceil(remaining)} сек. Запрос не отправлен.", planned=True)
+    return attempts
 
 
 def clear_browser_pause():
@@ -176,9 +161,10 @@ def _expired_card(soup):
     for node in soup.find_all(string=True):
         if type(node) is not NavigableString or "истекло" not in node.casefold():
             continue
-        if any(parent.name in ("aside", "footer", "template", "noscript", "head")
+        if _in_recommendations(node) or any(
+               parent.name in ("aside", "footer", "template", "noscript", "head")
                or parent.has_attr("hidden") or parent.get("aria-hidden") == "true"
-               or "recommend" in parent.get("data-marker", "").casefold()
+               or _hidden_style(parent)
                or parent.get("data-marker") == "item-view/item-description"
                or parent.get("itemprop") == "description" for parent in node.parents):
             continue
@@ -187,6 +173,11 @@ def _expired_card(soup):
         if sanitize_text(text).casefold().rstrip(" .!") in messages:
             return True
     return False
+
+
+def _hidden_style(tag):
+    style = "".join(tag.get("style", "").casefold().split())
+    return "display:none" in style or "visibility:hidden" in style
 
 
 def mark_expired(config, identifier, url, checked_at=None):
@@ -301,6 +292,110 @@ def title_type(title, operation, area_m2):
     return OBJECT_TYPES.get(label)
 
 
+_OFFER_PREFIXES = {
+    "rent": ("сдам в аренду ", "сдается в аренду ", "сдаю в аренду ", "сдается ", "сдаются ",
+             "сдам ", "сдаю ", "аренда ", "в аренду "),
+    "sale": ("продается ", "продаются ", "продам ", "продаю ", "продажа "),
+}
+_TYPE_PHRASES = {
+    "офиса": "Офис", "офисного помещения": "Офис", "офисный блок": "Офис",
+    "склада": "Склад", "складского помещения": "Склад", "складской комплекс": "Склад",
+    "производственного помещения": "Производство", "производственный цех": "Производство",
+    "торгового помещения": "Торговля", "торговой площади": "Торговля", "магазина": "Торговля",
+    "нежилого помещения": "Нежилое", "помещения свободного назначения": "Нежилое",
+    "готового бизнеса": "Бизнес", "здания": "Здание", "отдельно стоящее здание": "Здание",
+}
+_TYPE_PREFIXES = sorted({**OBJECT_TYPES, **_TYPE_PHRASES}.items(), key=lambda p: len(p[0]), reverse=True)
+
+
+def _offer_type(text, operation, *, description=False, land=False):
+    """Тип объекта в начале предложения, а не примеры возможного использования."""
+    phrase = type_key(text).lstrip(" •–—-")
+    for kind, starts in _OFFER_PREFIXES.items():
+        if phrase.startswith(starts):
+            if kind != operation:
+                return None
+            phrase = next(phrase[len(prefix):] for prefix in starts if phrase.startswith(prefix))
+            break
+    else:
+        if description:
+            return None
+    for adjective in ("теплый ", "холодный ", "сухой ", "просторный ", "светлый ", "отапливаемый "):
+        phrase = phrase.removeprefix(adjective)
+    if land:
+        if phrase.startswith(("коммерческий участок", "коммерческого участка")):
+            return "Коммерческий участок"
+        if phrase.startswith(("земельный участок", "земельного участка", "участок ", "участок,",
+                              "участка ", "участка,")) or phrase == "участок":
+            return "Земельный участок"
+        return None
+    for name, category in _TYPE_PREFIXES:
+        if phrase == name:
+            return category
+        if not phrase.startswith(name):
+            continue
+        suffix = phrase[len(name):]
+        if suffix[0] not in " ,.:(":
+            continue
+        suffix = suffix.lstrip(" ,:(")
+        if (not suffix or suffix[0].isdigit() or suffix.startswith(
+                (".", "в ", "на ", "с ", "у ", "по ", "рядом ", "от ", "площадью ", "общей площадью "))):
+            return category
+        return None
+    return None
+
+
+def _title_size(title, operation, land):
+    """В заголовке без запятой проверяем и тип, и полную подпись площади."""
+    amount, unit = _number_and_unit(title.rsplit(", ", 1)[-1])
+    if amount is not None and area_unit_code(unit):
+        return amount, unit
+    phrase = title.strip()
+    if land and phrase.endswith(")"):
+        prefix, _, use = phrase[:-1].partition("(")
+        if named_use(use) or land_use(use, from_text=True):
+            phrase = prefix.strip()
+    start = next((i for i, char in enumerate(phrase) if char.isdecimal()), None)
+    label = phrase[:start].rstrip(" ,")
+    if land and not type_key(label).endswith(("участок", "участка")):
+        return amount, unit
+    if start and phrase[start - 1].isspace() and _offer_type(label, operation, land=land):
+        size, suffix = _number_and_unit(phrase[start:])
+        if area_unit_code(suffix):
+            return size, suffix
+    return amount, unit
+
+
+def _classify_offer(record, params):
+    land = record["object_view"] == VIEW_LAND
+    title = record.get("title") or ""
+    operation = record["operation_kind"]
+    if record.get("object_type") and type_key(record["object_type"]) not in ("не указано", "не указан", "другое"):
+        record["_object_type_source"] = "site"
+        return
+    if not land:
+        for field in ("тип объекта", "вид помещения", "назначение помещения", "назначение", "категория"):
+            raw = params.get(field)
+            if category := OBJECT_TYPES.get(type_key(raw)):
+                record.update(object_type_raw=raw, object_type=category, _object_type_source="parameters")
+                return
+        category = title_type(title, operation, record["area_m2"])
+        if category:
+            record.update(object_type=category, _object_type_source="title")
+            return
+        # Не обходить проверку площади обычного заголовка расширенным правилом.
+        amount, unit = _title_size(title, operation, land)
+        if area_unit_code(unit) == "sq_m" and amount and amount != record["area_m2"]:
+            return
+    category = _offer_type(title, operation, land=land)
+    source = "title"
+    if not category:
+        category = _offer_type(record.get("description"), operation, description=True, land=land)
+        source = "description"
+    if category:
+        record.update(object_type=category, _object_type_source=source)
+
+
 def _image_size(key):
     width, _, height = str(key).partition('x')
     if width.isdecimal() and height.isdecimal() and max(len(width), len(height)) <= 6:
@@ -322,19 +417,26 @@ def _image_urls(images):
 
 
 def _photo_urls(galleries, item):
-    urls = list(_image_urls(item.get('imageUrls')))
-    if not urls:
+    urls = list(dict.fromkeys(_image_urls(item.get('imageUrls'))))
+    layouts = list(_image_urls(item.get('realtyLayoutUrls')))
+    declared = item.get("images")
+    expected = len(declared) if isinstance(declared, list) else 0
+    known = list(dict.fromkeys(urls + layouts))
+    if not urls or len(known) < expected:
+        rendered = []
         images = (image for gallery in galleries for image in gallery.find_all("img"))
         for node in images:
             srcset = node.get('srcset') or node.get('data-srcset') or ''
             candidates = [part.split()[0] for part in reversed(srcset.split(',')) if part.strip()]
             for value in (*candidates, node.get('data-src'), node.get('src')):
                 if url := _avito_photo_url(value):
-                    urls.append(url)
+                    rendered.append(url)
                     break
-    # Планировки входят в общее число изображений, но хранятся отдельно.
-    urls.extend(_image_urls(item.get('realtyLayoutUrls')))
-    return list(dict.fromkeys(urls))
+        # Планировки хранятся отдельно. Смешивать размеры одного снимка с разными фото нельзя.
+        candidates = list(dict.fromkeys(rendered + layouts))
+        if not urls or (len(candidates) == expected and set(known).issubset(candidates)):
+            return candidates
+    return known
 
 
 def _publication_date(soup, label, checked_at):
@@ -371,7 +473,7 @@ def _add_sidebar_rate(containers, price):
     # В боковой колонке Авито ставка стоит за обёрткой повторной цены.
     # Сверяем основную сумму и период, чтобы не взять ставку другой карточки.
     for block in containers:
-        total = parse_price_block(block.get_text("", strip=True))
+        total = parse_price_block(block.get_text(" ", strip=True))
         if any(total.get(key) != price.get(key) for key in ("price", "price_basis", "rent_period")):
             continue
         for wrapper in (block, block.parent):
@@ -380,16 +482,66 @@ def _add_sidebar_rate(containers, price):
                 continue
             if sibling.select_one('[data-marker], [itemprop="description"]'):
                 continue
-            rate = parse_price(sibling.get_text("", strip=True))
+            remove_old_prices([sibling])
+            rate = parse_price_block(sibling.get_text(" ", strip=True))
             if rate.get("price_basis") == "per_sqm":
                 price.update(source_price_per_m2=rate["price"],
                              source_price_per_m2_rent_period=rate["rent_period"])
                 return
 
 
-def _detail(html, operation, url=None, *, kind="commercial", checked_at=None):
-    soup = BeautifulSoup(html, "html.parser")
-    items = list(_hydration_items(soup))
+def _price_suffixes(node):
+    """Собираем подпись по частям до первого постороннего поля."""
+    ancestors = {id(parent) for parent in node.parents}
+    last = node.find_all(string=True)[-1]
+    adjacent = ""
+    for fragment in last.find_all_next(string=True, limit=12):
+        if type(fragment) is not NavigableString or not fragment.strip():
+            continue
+        if fragment.find_parent(("s", "del", "strike")):
+            continue
+        for parent in fragment.parents:
+            if id(parent) in ancestors:
+                break
+            if parent.has_attr("data-marker") or parent.has_attr("itemprop") or parent.name in ("button", "a"):
+                return
+        adjacent = (adjacent + " " + fragment.strip()).strip()
+        if len(adjacent) > 160:
+            return
+        yield adjacent
+
+
+def _read_price(markers):
+    containers = markers["item-view/item-price-container"]
+    prices = markers["item-view/item-price"] + markers["item-price"]
+    remove_old_prices(containers)
+    remove_old_prices([node for node in prices if node.name])
+    node = next((node for node in prices if node.name and node.get_text(strip=True)), None)
+    if node is None:
+        return {}, None
+
+    text = node.get_text(" ", strip=True)
+    price = parse_price_block(text)
+    vat_text = text
+    # Подпись бывает за пределами обёртки суммы. Читаем её до конца,
+    # даже если первый фрагмент уже дал единицу площади или период.
+    for adjacent in _price_suffixes(node):
+        combined = f"{text} {adjacent}"
+        if unsupported_rent_period(adjacent):
+            return {}, combined
+        if candidate := parse_price_block(combined):
+            price, vat_text = candidate, combined
+        elif price.get("price_basis") == "total":
+            rate = parse_price_block(adjacent)
+            if rate.get("price_basis") == "per_sqm":
+                price.update(source_price_per_m2=rate["price"],
+                             source_price_per_m2_rent_period=rate["rent_period"])
+    if price.get("price_basis") == "total" and price.get("source_price_per_m2") is None:
+        _add_sidebar_rate([block for block in containers if block.name], price)
+    return price, vat_text
+
+
+def _verified_card_url(soup, url, kind, items):
     declared_urls = [tag["href"] for tag in soup.find_all("link", rel="canonical", href=True) if tag["href"]]
     declared_urls.extend(tag["content"] for tag in soup.find_all("meta", property="og:url", content=True)
                          if tag["content"])
@@ -401,6 +553,13 @@ def _detail(html, operation, url=None, *, kind="commercial", checked_at=None):
     for declared in declared_urls:
         if _card_url(declared, url, kind)[0] != external_id:
             raise SourceError("В HTML Авито указан другой ID объявления.")
+    return external_id, url
+
+
+def _detail(html, operation, url=None, *, kind="commercial", checked_at=None):
+    soup = BeautifulSoup(html, "html.parser")
+    items = list(_hydration_items(soup))
+    external_id, url = _verified_card_url(soup, url, kind, items)
     if _expired_card(soup):
         record = new_listing(SOURCE_NAME, external_id, url, operation)
         record['check_status'] = STATUS_REMOVED
@@ -437,7 +596,7 @@ def _detail(html, operation, url=None, *, kind="commercial", checked_at=None):
             break
     if area_raw is not None and not area_unit and not is_land:
         area_unit = "м²"
-    title_area, title_unit = _number_and_unit(title.rsplit(", ", 1)[-1])
+    title_area, title_unit = _title_size(title, operation, is_land)
     partial_rent = (
         operation == "rent" and not is_land
         and params.get("аренда части", "").casefold() == "возможна"
@@ -489,9 +648,7 @@ def _detail(html, operation, url=None, *, kind="commercial", checked_at=None):
         record['floor'], record['floors_total'] = map(to_int, floor_text)
     record['building_year'] = to_int(params.get('год постройки'))
     record['wall_material'] = params.get('материал стен')
-    for key, target in (('высота потолков', 'ceiling_height_m'), ('мощность электросети', 'power_kw')):
-        if params.get(key):
-            record[target] = _number_and_unit(params[key])[0]
+    record.update(building_measurements(params))
     separate = params.get('отдельный вход')
     if separate and separate.casefold() in ('есть', 'да', 'нет'):
         record['has_separate_entrance'] = separate.casefold() != 'нет'
@@ -508,56 +665,18 @@ def _detail(html, operation, url=None, *, kind="commercial", checked_at=None):
         if -90 <= lat <= 90 and -180 <= lon <= 180:
             record.update(latitude=lat, longitude=lon)
             break
-    prices = markers["item-view/item-price"] or markers["item-price"]
-    price_node = prices[0] if prices else None
-    vat_price = price_node.get_text(" ", strip=True) if price_node else None
-    if price_node:
-        price_text = price_node.get_text("", strip=True)
-        price = parse_price_block(price_text)
-        # У Авито единица цены может стоять отдельным элементом рядом с суммой.
-        suffix = price_node.find_next_sibling()
-        unrelated = ('[data-marker="item-view/item-description"], [itemprop="description"], '
-                     '[data-marker*="recommend" i], [data-marker="item"]')
-        if suffix is not None and not suffix.css.match(unrelated) and not suffix.select_one(unrelated):
-            suffix_text = suffix.get_text("", strip=True)
-            combined = parse_price_block(price_text + suffix_text)
-            rate = parse_price(suffix_text)
-            if combined:
-                price.update(combined)
-                if "ндс" in suffix_text.casefold() and "(" not in price_text + suffix_text:
-                    vat_price += " " + suffix.get_text(" ", strip=True)
-            elif price.get("price_basis") == "total" and rate.get("price_basis") == "per_sqm":
-                price.update(source_price_per_m2=rate["price"],
-                             source_price_per_m2_rent_period=rate["rent_period"])
-        # Подпись бывает за пределами обёртки суммы, включая м<sup>2</sup>.
-        if price.get("price_basis") == "total":
-            last_text = price_node.find_all(string=True)
-            if last_text:
-                adjacent = ""
-                for fragment in last_text[-1].find_all_next(string=True, limit=6):
-                    if _in_recommendations(fragment) or any(
-                            parent.get("itemprop") == "description" or
-                            parent.get("data-marker") == "item-view/item-description" for parent in fragment.parents):
-                        break
-                    adjacent += fragment.strip()
-                    candidate = parse_price_block(price_text + adjacent)
-                    if candidate.get("price_basis") == "per_sqm":
-                        price.update(candidate)
-                        break
-                    if candidate.get("rent_period"):
-                        price.update(candidate)
-            if price.get("price_basis") == "total" and price.get("source_price_per_m2") is None:
-                _add_sidebar_rate(markers["item-view/item-price-container"], price)
-        record.update(price)
+    price, vat_price = _read_price(markers)
+    record.update(price)
+    from .collection_quality import price_state
+    record["_price_state"] = price_state(record, vat_price)
+    record["_layout"] = {key: bool(markers[key]) for key in
+                         ("item-view/title-info","item-view/item-params","item-view/item-price")}
     apply_vat(record, ((key, params[key]) for key in ("ндс", "налог", "налогообложение") if key in params),
               vat_price)
-    normalize_listing(record)
+    normalize_listing(record, land_params=params if is_land else None)
     if not record["area_m2"] or not isfinite(record["area_m2"]):
         raise SourceError("В карточке отсутствует площадь с поддерживаемой единицей.")
-    if not is_land and not record["object_type"]:
-        inferred = title_type(title, operation, record["area_m2"])
-        if inferred:
-            record["object_type_raw"] = record["object_type"] = inferred
+    _classify_offer(record, params)
     return record
 
 
@@ -586,23 +705,39 @@ def browser_storage_state():
     return path if path.is_file() else None
 
 
-def _navigate(page, url):
-    """Один повтор зависшей навигации. Ошибку карточки обрабатывает _records."""
-    from playwright.sync_api import TimeoutError
+def _navigate(page, url, *, before_navigation=None):
+    """Один повтор временного сбоя. Все попытки соблюдают интервал службы."""
+    from playwright.sync_api import Error
 
     for attempt in range(2):
+        if before_navigation:
+            before_navigation()
         try:
-            return page.goto(url, wait_until="commit", timeout=HTTP_TIMEOUT * 1000)
-        except TimeoutError as error:
-            if attempt or page.is_closed():
-                raise SourceError("Авито: истекло время загрузки страницы.") from error
-            print("[avito] Таймаут перехода. Повтор через 2 секунды.", flush=True)
-            page.wait_for_timeout(2000)
+            response = page.goto(url, wait_until="commit", timeout=HTTP_TIMEOUT * 1000)
+        except Error as error:
+            if page.is_closed() or not transient_navigation_error(error):
+                raise
+            reason = "временная ошибка сети или таймаут"
+        else:
+            if response is None or response.status not in TEMPORARY_HTTP:
+                return response
+            if retry_after_seconds(response.headers):
+                raise _browser_limit(response.status, response.headers, service=before_navigation is not None)
+            reason = f"HTTP {response.status}"
+        if attempt:
+            if before_navigation is None:
+                raise SourceError(f"Авито: {reason} после двух попыток.")
+            raise SourcePaused(f"Авито: {reason} после двух попыток. Сбор приостановлен.")
+        print(f"[avito] {reason}. Повторю переход один раз.", flush=True)
+        page.wait_for_timeout(2000)
 
 
 @contextmanager
 def _open_browser(*, headless=False, service=False):
-    _check_browser_pause(service=service)
+    attempts = _check_browser_pause(service=service)
+    interval = SERVICE_PAGE_INTERVAL * (1 + min(attempts, 2))
+    if service and attempts:
+        print(f"[avito] После ограничения доступа интервал переходов увеличен до {interval} с.", flush=True)
     try:
         from playwright.sync_api import Error, TimeoutError, sync_playwright
     except ImportError as error:
@@ -623,15 +758,16 @@ def _open_browser(*, headless=False, service=False):
                 page = context.new_page()
                 next_navigation = 0.0
 
-                def load(url, selector):
+                def before_navigation():
                     nonlocal next_navigation
-                    if service:
-                        remaining = next_navigation - time.monotonic()
-                        if remaining > 0:
-                            time.sleep(remaining)
-                        next_navigation = time.monotonic() + SERVICE_PAGE_INTERVAL
+                    remaining = next_navigation - time.monotonic()
+                    if remaining > 0:
+                        time.sleep(remaining)
+                    next_navigation = time.monotonic() + interval
+
+                def load(url, selector):
                     with measurements.time("http"):
-                        response = _navigate(page, url)
+                        response = _navigate(page, url, before_navigation=before_navigation if service else None)
                         status = response.status if response else None
                         if headless and status in BROWSER_CHECK_STATUSES:
                             ip_problem = False
@@ -671,9 +807,14 @@ def _open_browser(*, headless=False, service=False):
 
                 yield load, page
             finally:
-                browser.close()
+                # Сбой закрытия уже отключённого браузера не должен скрыть причину паузы.
+                with suppress(Error):
+                    browser.close()
     except Error as error:
-        raise SourceError(f"Ошибка Chromium при сборе Авито: {str(error).splitlines()[0] if str(error) else type(error).__name__}. "
+        reason = str(error).splitlines()[0] if str(error) else type(error).__name__
+        if service and ("has been closed" in reason or "Target closed" in reason):
+            raise SourcePaused("Соединение с Chromium закрыто. Сбор Авито отложен.") from error
+        raise SourceError(f"Ошибка Chromium при сборе Авито: {reason}. "
                           r"Проверьте графическую сессию и установку scripts\install_media.bat.") from error
 
 
@@ -685,7 +826,7 @@ def _page_url(url, page):
     return parts._replace(query=urlencode(query)).geturl()
 
 
-def _live_cards(load_page, url, pages, *, kind="commercial"):
+def _live_cards(load_page, url, pages, *, kind="commercial", active=None, signals=None):
     seen = set()
     url = _url(url, kind=kind)
     for page in listing_pages(pages):
@@ -698,7 +839,8 @@ def _live_cards(load_page, url, pages, *, kind="commercial"):
         links = soup.select(CATALOG_LINK)
         if not links and not soup.select_one(CATALOG_EMPTY):
             raise SourceError(f"Страница {page}: карточки и признак пустой выдачи отсутствуют.")
-        added = 0
+        fresh = []
+        published = {}
         for link in links:
             try:
                 external_id, detail_url = _card_url(link["href"], final_url, kind)
@@ -707,10 +849,24 @@ def _live_cards(load_page, url, pages, *, kind="commercial"):
             if external_id in seen:
                 continue
             seen.add(external_id)
-            added += 1
-            yield external_id, detail_url
-        if links and not added:
+            if active or signals:
+                from .catalog_time import catalog_info
+                card = link.find_parent(attrs={"data-marker":"item"})
+                if card:
+                    published[external_id], _ = catalog_info(card)
+                if card and signals:
+                    summary = [link.get_text(" ",strip=True)]
+                    for part in card.select('[data-marker*="price"], [itemprop="price"], [data-marker*="description"]'):
+                        summary.append(part.get("content") or part.get_text(" ",strip=True))
+                    signals.observe(external_id,kind,detail_url," ".join(summary),
+                                    [img.get("src") for img in card.select("img")])
+            fresh.append((external_id, detail_url))
+        if links and not fresh:
             raise SourceError(f"Страница {page}: отсутствуют новые карточки нужного раздела.")
+        if active or signals:
+            from .collection_plan import page_order
+            fresh = page_order(fresh, active or (), signals, published)
+        yield from fresh
         if not links or not soup.select_one(f'a[rel="next"], a[data-marker="pagination-button/nextPage"], '
                                f'a[data-marker="pagination-button/page({page + 1})"]'):
             break
@@ -718,7 +874,7 @@ def _live_cards(load_page, url, pages, *, kind="commercial"):
             time.sleep(1)
 
 
-def _records(load_page, args, operation, *, kind="commercial", live_blocked=False, progress=None):
+def _records(load_page, args, operation, *, kind="commercial", live_blocked=False, progress=None, review=None):
     prefix = "REMA_AVITO_LAND" if kind == "land" else "REMA_AVITO"
     url_var = f"{prefix}_{operation.upper()}_URL"
     directory_var = f"{prefix}_{operation.upper()}_HTML_DIR"
@@ -747,23 +903,40 @@ def _records(load_page, args, operation, *, kind="commercial", live_blocked=Fals
     elif live_blocked:
         return
     else:
-        cards = _live_cards(load_page, url, args.pages, kind=kind)
+        active = review.active(kind, operation) if review else {}
+        signals = getattr(args,"catalog_signals",None)
+        cards = _live_cards(load_page, url, args.pages, kind=kind, active=active,
+                            **({"signals":signals} if signals else {}))
 
     seen = set()
-    for identifier, detail_url in cards:
+    catalog_ids = set()
+    ordered = (review.ordered(cards,active,lambda link: _card_url(link,kind=kind))
+               if review and not directory else ((i,url,False) for i,url in cards))
+    for identifier, detail_url, queued in ordered:
         try:
             if detail_url:
-                if progress and progress.should_skip(identifier):
+                if not queued:
+                    catalog_ids.add(identifier)
+                if identifier in seen:
+                    continue
+                if progress and not (signals and identifier in signals.changed) and progress.should_skip(identifier):
                     continue
                 html, final_url = load_page(detail_url, DETAIL_TITLE)
                 if _card_url(final_url, kind=kind)[0] != identifier:
                     raise SourceError("Браузер открыл другую карточку.")
-                record = _detail(html, operation, final_url, kind=kind)
+                try:
+                    record = _detail(html, operation, final_url, kind=kind)
+                except SourceError as error:
+                    if getattr(args,"page_samples",None) and not isinstance(error,SourcePaused):
+                        args.page_samples.observe(html,kind,operation,None,error)
+                    raise
+                if getattr(args,"page_samples",None):
+                    args.page_samples.observe(html,kind,operation,record)
             else:
                 observed = datetime.fromtimestamp(identifier.stat().st_mtime).astimezone()
                 record = _detail(identifier.read_text(encoding="utf-8-sig"), operation, kind=kind, checked_at=observed)
                 record['archive_snapshot'] = True
-        except AvitoRateLimited:
+        except SourcePaused:
             raise
         except (OSError, UnicodeError, SourceError) as error:
             print(f"[avito/{operation}] Карточка {identifier}: {error}")
@@ -778,8 +951,28 @@ def _records(load_page, args, operation, *, kind="commercial", live_blocked=Fals
             break
         if detail_url:
             time.sleep(0.5)
+    if review and not directory:
+        review.complete(kind, operation, active, catalog_ids)
     if failures:
         raise SourceError(f"Ошибки разбора или загрузки карточек: {failures}.")
+
+
+def _check_missing(load, identifier, saved_url, kind, operation):
+    if not isinstance(saved_url, str) or not saved_url.startswith("https://"):
+        raise SourceError("Нет проверенной ссылки Авито.")
+    expected, url = _card_url(saved_url, kind=kind)
+    if expected != identifier:
+        raise SourceError("ID в сохранённой ссылке Авито не совпадает с объявлением.")
+    _check_browser_pause(service=True)
+    html, final_url = load(url, DETAIL_TITLE)
+    soup = BeautifulSoup(html, "html.parser")
+    if _verified_card_url(soup, final_url, kind, ())[0] != identifier:
+        raise SourceError("Вместо запрошенной карточки Авито открылась другая страница.")
+    title = soup.title.get_text(" ", strip=True).casefold() if soup.title else ""
+    if (soup.select_one('iframe[src*="captcha"], [data-marker*="captcha"]')
+            or any(t in title for t in ("проверка браузера", "доступ ограничен", "captcha", "проблема с ip"))):
+        raise AvitoRateLimited("Авито запросил проверку доступа. Снятие не подтверждено.")
+    return _expired_card(soup)
 
 
 def _json_items(source):
@@ -825,6 +1018,7 @@ def _json_record(item, *, kind, operation):
     normalize_listing(record)
     if not record["area_m2"] or not isfinite(record["area_m2"]):
         raise SourceError("Отсутствует площадь с поддерживаемой единицей.")
+    _classify_offer(record, {})
     return record
 
 
@@ -865,6 +1059,7 @@ def collect(args, _db, *, progress=None):
     errors = []
     live_blocked = False
     seen = set()
+    review = ListingReview(args, _db)
     with ExitStack() as stack:
         page = None
         if getattr(args, "avito_browser", False):
@@ -883,38 +1078,45 @@ def collect(args, _db, *, progress=None):
             def load_page(url, _selector):
                 return _get(session, url), url
 
-        for kind in property_kinds(args):
-            for operation in operations(args.operation):
-                try:
-                    for record in _records(load_page, args, operation, kind=kind, live_blocked=live_blocked,
-                                           progress=progress):
-                        external_id = record["external_id"]
-                        if external_id not in seen:
-                            seen.add(external_id)
-                            if page is not None and not record.get("archive_snapshot") and record['check_status'] == STATUS_FOUND:
-                                if _db is not None or getattr(args, "full", False):
-                                    record["_screenshot_page"] = page
-                                else:
-                                    try:
-                                        capture_browser_media(page, PROJECT_ROOT / (getattr(args, "media_dir", None) or "media"), "avito", record)
-                                    except MediaError as error:
-                                        print(f"[avito/{external_id}] {error}", flush=True)
-                                        errors.append(f"{external_id}: {error}")
-                            elif _db is not None and record.get('avito_photo_urls'):
-                                # CLI дождётся решения БД о свежести снимка перед заменой фото.
-                                record["_avito_photos_only"] = True
-                            elif record.get('avito_photo_urls'):
+        for kind, operation in collection_sections(args, progress):
+            try:
+                for record in _records(load_page, args, operation, kind=kind, live_blocked=live_blocked,
+                                       progress=progress, review=review):
+                    external_id = record["external_id"]
+                    if external_id not in seen:
+                        seen.add(external_id)
+                        if page is not None and not record.get("archive_snapshot") and record['check_status'] == STATUS_FOUND:
+                            if _db is not None or getattr(args, "full", False):
+                                record["_screenshot_page"] = page
+                            else:
                                 try:
-                                    capture_avito_photos(None, PROJECT_ROOT / (getattr(args, 'media_dir', None) or 'media'), record)
+                                    capture_browser_media(page, PROJECT_ROOT / (getattr(args, "media_dir", None) or "media"), "avito", record)
                                 except MediaError as error:
-                                    print(f'[avito/{external_id}] {error}', flush=True)
-                                    errors.append(f'{external_id}: {error}')
-                            yield record
-                except AvitoRateLimited as error:
-                    live_blocked = True
-                    errors.append(f"{kind}/{operation}: {error}")
-                except SourceError as error:
-                    errors.append(f"{kind}/{operation}: {error}")
+                                    print(f"[avito/{external_id}] {error}", flush=True)
+                                    errors.append(f"{external_id}: {error}")
+                        elif _db is not None and record.get('avito_photo_urls'):
+                            # CLI дождётся решения БД о свежести снимка перед заменой фото.
+                            record["_avito_photos_only"] = True
+                        elif record.get('avito_photo_urls'):
+                            try:
+                                capture_avito_photos(None, PROJECT_ROOT / (getattr(args, 'media_dir', None) or 'media'), record)
+                            except MediaError as error:
+                                print(f'[avito/{external_id}] {error}', flush=True)
+                                errors.append(f'{external_id}: {error}')
+                        yield record
+            except AvitoRateLimited as error:
+                if error.planned and not errors:
+                    raise
+                live_blocked = True
+                errors.append(f"{kind}/{operation}: {error}")
+                if progress:
+                    break  # Полный обход службы не смешивается с импортом файлов.
+            except SourcePaused:
+                raise
+            except SourceError as error:
+                errors.append(f"{kind}/{operation}: {error}")
+        if not errors and not live_blocked and getattr(args, "avito_browser", False):
+            yield from review.check_missing(PROJECT_ROOT, "avito", SOURCE_NAME, partial(_check_missing, load_page))
     if live_blocked:
         raise AvitoRateLimited(" | ".join(errors))
     if errors:

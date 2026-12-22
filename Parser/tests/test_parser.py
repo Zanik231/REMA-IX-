@@ -60,7 +60,8 @@ class ParserTests(unittest.TestCase):
         from contextlib import redirect_stderr
         from io import StringIO
         from rema_parser import cli
-        with patch('sys.argv', ['parser', '--source', 'all', '--no-db']), redirect_stderr(StringIO()), \
+        with tempfile.TemporaryDirectory() as logs, patch.dict(os.environ, {'REMA_LOG_DIR': logs}), \
+                patch('sys.argv', ['parser', '--source', 'all', '--no-db']), redirect_stderr(StringIO()), \
                 patch.object(cli, '_collect', side_effect=[RuntimeError('source error'), 0, 0]) as collect:
             self.assertEqual(cli.main(), 3)
         self.assertEqual([call.args[0] for call in collect.call_args_list], list(cli.SOURCES))
@@ -579,7 +580,8 @@ class ParserTests(unittest.TestCase):
         db = MagicMock()
         db.stats = {'errors': 0}
         db.active_external_ids.return_value = {'sale-gone'}
-        with patch('sys.argv', ['parser', '--operation', 'both']), \
+        with tempfile.TemporaryDirectory() as logs, patch.dict(os.environ, {'REMA_LOG_DIR': logs}), \
+                patch('sys.argv', ['parser', '--operation', 'both']), \
                 patch.object(cli, '_deduplicate', return_value=0), \
                 patch.object(cli, 'DbWriter', return_value=db), \
                 patch.object(parsing, 'crawl_listing', side_effect=[
@@ -598,7 +600,8 @@ class ParserTests(unittest.TestCase):
         from rema_parser import cli
         db = MagicMock()
         db.stats = {'errors': 0}
-        with patch('sys.argv', ['parser', '--property-type', 'commercial', '--operation', 'rent', '--limit', '1']), \
+        with tempfile.TemporaryDirectory() as logs, patch.dict(os.environ, {'REMA_LOG_DIR': logs}), \
+                patch('sys.argv', ['parser', '--property-type', 'commercial', '--operation', 'rent', '--limit', '1']), \
                 patch.object(cli, '_deduplicate', return_value=0), \
                 patch.object(cli, 'DbWriter', return_value=db), \
                 patch.object(parsing, 'crawl_listing', return_value=({'rent-1': 'card'}, True)) as crawl, \
@@ -797,6 +800,247 @@ class DatabaseTests(unittest.TestCase):
         self.writer.cur.execute(query)
         return self.writer.cur.fetchone()[0]
 
+    def test_market_existing_rent_without_period_can_be_reviewed_without_modifying_history(self):
+        from rema_parser import market, market_analysis
+        config = {'dsn': os.environ['REMA_TEST_DSN'], 'options': f'-c search_path={self.schema_name}'}
+        source = record('508', operation_kind='rent', price=60000, price_basis='total',
+                        source_price_per_m2=600, description='Ставка аренды: 600 ₽/м² в месяц')
+        self.assertEqual(source["rent_period"],"month")
+        # Имитация записи, загруженной до обновления.
+        source.update(rent_period=None,source_price_per_m2_rent_period=None)
+        self.writer.save(source)
+        self.writer.commit()
+        now = market.now_dt().astimezone(market.TOMSK_TIMEZONE)
+        rows = market.snapshot(config,now)
+        market_analysis.evaluate(rows)
+        row, = rows
+        self.assertEqual(row["rent_hint"],dict(period="month",source="description_rate"))
+        self.assertIsNone(row["period"])
+        self.assertIsNone(row["unit"])
+        self.assertNotIn(source['description'],market.render(rows,now,[]))
+        self.assertIsNone(self.scalar('SELECT rent_period FROM price_history'))
+
+    def test_market_events_report_and_return(self):
+        from rema_parser import market
+        config = {'dsn': os.environ['REMA_TEST_DSN'], 'options': f'-c search_path={self.schema_name}'}
+        self.writer.save(record('51', description='Старая версия', has_nds=False))
+        self.writer.save(record('51', description='Старая версия', has_nds=False))
+        self.writer.save(record('51', description='Новая версия', area_raw='200', price=450000,
+                                has_nds=True, house_number='25'))
+        self.writer.commit()
+        self.assertEqual(self.scalar('SELECT count(*) FROM listing_change'), 2)
+        delta = self.scalar("SELECT changes FROM listing_change WHERE kind='edit'")
+        self.assertEqual(delta['area'], [100, 200])
+        self.assertEqual(delta['vat'], [False, True])
+        self.assertIn('address', delta)
+        self.assertEqual(delta['description'][0], 'Старая версия')
+        now = market.now_dt().astimezone(market.TOMSK_TIMEZONE)
+        row, = market.snapshot(config, now)
+        self.assertEqual(row['unit'], 2250)
+        self.assertEqual(set(row['tags']), {'new','edit','drop','check'})
+        with tempfile.TemporaryDirectory() as tmp:
+            market.generate(config, Path(tmp))
+            report = (Path(tmp)/'index.html').read_text(encoding='utf-8')
+            self.assertNotIn('Старая версия', report)
+            self.assertEqual(report, (Path(tmp)/f'{now:%Y-%m-%d}.html').read_text(encoding='utf-8'))
+        self.writer.save(record('51', check_status=parsing.STATUS_REMOVED))
+        self.assertFalse(self.writer.known_ids()['51'])
+        self.writer.save(record('51', price=1))
+        self.writer.commit()
+        self.assertTrue(self.writer.known_ids()['51'])
+        self.assertEqual(self.scalar("SELECT array_agg(kind ORDER BY id_change) FROM listing_change"),
+                         ['new','edit','removed','returned'])
+        self.writer.cur.execute((PROJECT_ROOT/'sql/add_price_review.sql').read_text(encoding='utf-8'))
+        self.writer.commit()
+        row, = market.snapshot(config, now)
+        self.assertIsNone(row['unit'])
+        self.assertIn('условная цена', row['flags'])
+
+    def test_repost_survives_repeat_dedup_without_merging_records(self):
+        from rema_parser.deduplication import deduplicate
+        from tests.test_deduplication import DESCRIPTION
+        config = {'dsn': os.environ['REMA_TEST_DSN'], 'options': f'-c search_path={self.schema_name}'}
+        now = datetime.now(timezone.utc)
+        self.writer.save(record('101', description=DESCRIPTION, floor=1, checked_at=now-timedelta(days=5)))
+        self.writer.save(record('101', check_status=parsing.STATUS_REMOVED, checked_at=now-timedelta(days=1)))
+        self.writer.save(record('102', description=DESCRIPTION, floor=1, checked_at=now))
+        self.writer.commit()
+        deduplicate(config, dry_run=True)
+        self.assertEqual(self.scalar('SELECT count(*) FROM listing_repost'), 0)
+        deduplicate(config)
+        deduplicate(config)
+        self.assertEqual(self.scalar('SELECT count(*) FROM listing_repost'), 1)
+        self.assertEqual(self.scalar('SELECT count(*) FROM market_supply'), 2)
+        self.assertEqual(self.scalar('SELECT count(*) FROM price_history'), 2)
+        self.writer.save(record('101', description=DESCRIPTION, floor=1))
+        self.writer.commit()
+        deduplicate(config)
+        self.assertEqual(self.scalar('SELECT count(*) FROM listing_repost'), 0)
+
+    def _review_config(self):
+        return {'dsn': os.environ['REMA_TEST_DSN'], 'options': f'-c search_path={self.schema_name}'}
+
+    @staticmethod
+    def _review_item(row, **values):
+        return dict({key: row[key] for key in ('id', 'site', 'ext', 'revision', 'decision')},
+                    values=values)
+
+    def _import_reviews(self, *items):
+        from rema_parser import market_review
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'decisions.json'
+            path.write_text(json.dumps({'format': 'rema-reviews-v1', 'items': items}), encoding='utf-8')
+            return market_review.apply(self._review_config(), filename=path)
+
+    def test_market_review_override_and_undo_preserve_source_and_decision_log(self):
+        from rema_parser import market, market_review
+        config = self._review_config()
+        self.writer.save(record('102', price=150000))
+        self.writer.commit()
+        now = market.now_dt().astimezone(market.TOMSK_TIMEZONE)
+        raw, = market.snapshot(config, now)
+        review = self._review_item(raw, price=180000, basis='total', area=90)
+        first, = self._import_reviews(review)
+        corrected, = market.snapshot(config, now)
+        self.assertEqual(corrected['revision'], raw['revision'])
+        self.assertEqual(corrected['decision'], first)
+        self.assertIn('approved', corrected['tags'])
+        self.assertEqual((corrected['price'], corrected['area'], corrected['unit']), (180000, 90, 2000))
+        self.assertEqual(corrected['original']['area'], 100)
+        self.assertEqual(corrected['prices'][0][1], 150000)
+        with self.assertRaisesRegex(ValueError, 'Решение'):
+            self._import_reviews(review)
+        undone, = market_review.apply(config, undo=first)
+        restored, = market.snapshot(config, now)
+        self.assertFalse(restored.get('approved'))
+        self.assertEqual((restored['price'], restored['area'], restored['unit']), (150000, 100, 1500))
+        self.assertEqual([(entry[0], entry[3]) for entry in restored['decisions']],
+                         [(undone, first), (first, None)])
+        with self.assertRaisesRegex(ValueError, 'Решение'):
+            market_review.apply(config, undo=first)
+        repeated, = market_review.apply(config, undo=undone)
+        approved, = market.snapshot(config, now)
+        self.assertEqual((approved['decision'], approved['unit']), (repeated, 2000))
+        self.assertEqual(self.scalar('SELECT count(*) FROM listing_decision'), 3)
+        self.assertEqual(self.scalar('SELECT price_amount FROM price_history'), 150000)
+
+    def test_market_review_changed_source_rejects_entire_batch_and_invalidates_old_decision(self):
+        from rema_parser import market
+        config = self._review_config()
+        self.writer.save(record('101', price=150000))
+        self.writer.save(record('102', price=200000))
+        self.writer.commit()
+        now = market.now_dt().astimezone(market.TOMSK_TIMEZONE)
+        a, b = sorted(market.snapshot(config, now), key=lambda r: r['id'])
+        first = self._review_item(a, area=120)
+        self.writer.save(record('102', price=250000))
+        self.writer.commit()
+        with self.assertRaisesRegex(ValueError, 'Исходные данные'):
+            self._import_reviews(first, self._review_item(b, area=130))
+        self.assertEqual(self.scalar('SELECT count(*) FROM listing_decision'), 0)
+        decision, = self._import_reviews(first)
+        self.writer.save(record('101', price=160000))
+        self.writer.commit()
+        current = next(r for r in market.snapshot(config, now) if r['id'] == a['id'])
+        self.assertNotEqual(current['revision'], a['revision'])
+        self.assertEqual(current['decision'], decision)
+        self.assertFalse(current.get('approved'))
+        self.assertEqual((current['area'], current['price']), (100, 160000))
+
+    def test_market_priority_stale_and_suspicious_ignore_old_snapshot_and_inactive_offers(self):
+        from rema_parser import market, market_review
+        config = self._review_config()
+        now = market.now_dt().astimezone(market.TOMSK_TIMEZONE)
+        for ext, age in [('101', 9), ('102', 12), ('103', 2), ('104', 1)]:
+            self.writer.save(record(ext, checked_at=now - timedelta(days=age)))
+        self.writer.commit()
+        rows = {r['ext']: r for r in market.snapshot(config, now)}
+        rows['103']['price_issue'] = 'Расхождение суммы и ставки'
+        market_review.update_queue(config, list(rows.values()))
+        self.assertEqual(list(self.writer.priority_ids().items()),
+                         [('103', True), ('102', False), ('101', False)])
+        self.writer.save(record('103', checked_at=now))
+        self.writer.save(record('104', checked_at=now))
+        self.writer.save(record('102', checked_at=now, check_status=parsing.STATUS_REMOVED))
+        self.writer.commit()
+        rows['103'].pop('price_issue')
+        rows['104']['price_issue'] = 'Устаревшая причина'
+        market_review.update_queue(config, list(rows.values()))
+        self.assertEqual(self.writer.priority_ids(), {'103': True, '101': False})
+        market_review.update_queue(config, market.snapshot(config, now))
+        self.assertEqual(self.writer.priority_ids(), {'101': False})
+        self.assertEqual(self.scalar('SELECT count(*) FROM listing_priority'), 0)
+
+    def test_missing_price_does_not_repeat_old_quote_on_map(self):
+        from rema_parser import market
+        config = {'dsn': os.environ['REMA_TEST_DSN'], 'options': f'-c search_path={self.schema_name}'}
+        self.writer.save(record('102',price=150000))
+        self.writer.save(record('102',price=None,_price_state='negotiable'))
+        self.writer.commit()
+        now = market.now_dt().astimezone(market.TOMSK_TIMEZONE)
+        row, = market.snapshot(config, now)
+        self.assertEqual(row['prices'][0][1],150000)
+        self.assertEqual(row['price_state'],'negotiable')
+        self.assertIsNone(row['unit'])
+        self.writer.save(record('102',price=140000))
+        self.writer.commit()
+        row, = market.snapshot(config, now)
+        self.assertEqual(row['unit'],1400)
+        self.assertEqual(len(row['prices']),2)
+
+    def test_pending_job_from_previous_release_uses_current_text(self):
+        from rema_parser import description_ai
+        config = {'dsn': os.environ['REMA_TEST_DSN'], 'options': f'-c search_path={self.schema_name}'}
+        self.writer.save(record('92', description='Мощность 30 кВт.'))
+        self.writer.cur.execute("UPDATE description_ai_job SET first_description='Мощность 15 кВт.'")
+        self.writer.commit()
+        with patch.object(description_ai, 'extract_with_recheck', return_value=({},None)) as ai:
+            self.assertEqual(description_ai.process_queue(config), 0)
+            self.assertEqual(ai.call_count, 1)
+            self.assertEqual(ai.call_args.args[3], 'Мощность 30 кВт.')
+
+    def test_changed_description_ignores_stale_answer_and_marks_conflict(self):
+        from rema_parser import description_ai
+        config = {'dsn': os.environ['REMA_TEST_DSN'], 'options': f'-c search_path={self.schema_name}'}
+        self.writer.save(record('52', description='Выделено 15 кВт.', floor=1))
+        self.writer.commit()
+        def answer(session, url, model, text, *args, **kwargs):
+            if text == 'Выделено 15 кВт.':
+                self.writer.save(record('52', description='Этаж 2. Мощность 30 кВт.', floor=1))
+                self.writer.commit()
+                return {'power_kw':15}, None
+            return {'power_kw':30, 'floor':2}, None
+        with patch.object(description_ai, 'extract_with_recheck', side_effect=answer) as ai:
+            self.assertEqual(description_ai.process_queue(config), 0)
+            self.assertEqual(ai.call_count, 2)
+            self.assertEqual(self.scalar('SELECT floor_number FROM market_supply'), 1)
+            self.assertEqual(self.scalar('SELECT power_kwt FROM spec_building'), 30)
+            self.assertEqual(self.scalar("SELECT changes FROM listing_change WHERE kind='conflict'"), {'floor':[1,2]})
+            self.assertEqual(self.scalar("SELECT count(*) FROM listing_change WHERE kind='qwen'"), 1)
+            self.writer.save(record('52', description='Этаж 2.  Мощность 30 кВт.', floor=1))
+            self.writer.commit()
+            self.assertEqual(description_ai.process_queue(config), 0)
+            self.assertEqual(ai.call_count, 2)
+            self.writer.save(record('52', description='Мощность 40 кВт.', floor=1))
+            self.assertIsNone(self.scalar('SELECT completed_at FROM description_ai_job'))
+            self.assertEqual(self.scalar('SELECT applied_values FROM description_ai_job'), {})
+
+    def test_previous_observation_for_anomalies_keeps_actual_history(self):
+        from rema_parser.collection_quality import anomalies
+        before = record('51')
+        self.writer.save(before)
+        self.assertEqual(self.writer.active_listing_urls('sale'), {'51': before['url']})
+        self.assertIsNone(self.writer.previous_values)
+        changed = record('51', price=3500000, area_raw='150')
+        self.writer.save(changed)
+        flags = anomalies(changed, self.writer.previous_values)
+        self.assertEqual(flags['цена'], [1000000, 3500000])
+        self.assertEqual(flags['площадь, м²'], [100, 150])
+        self.assertEqual(self.scalar('SELECT count(*) FROM price_history'), 2)
+        self.writer.save(before)
+        self.assertIsNone(self.writer.previous_values)
+        self.assertEqual(self.writer.skip_reasons['более свежая запись в БД'], 1)
+
     def test_land_queue_backfills_spec_land_once_and_keeps_previous_facts(self):
         from rema_parser import description_ai
 
@@ -829,9 +1073,9 @@ class DatabaseTests(unittest.TestCase):
         original = ('Помещение на 1 этаже.\nБез отдельного входа.\nВыделено 15 кВт.\n'
                     'Двухэтажное здание.\nМАП — 65 000 ₽.')
         self.writer.save(record('new', description=original))
-        self.writer.save(record('new', description='Новое описание', floor=0))
+        self.writer.save(record('new', description=original, floor=0))
         self.writer.save(record('no-description'))
-        self.writer.save(record('no-description', description=original))
+        self.writer.save(record('no-description', description=''))
         self.writer.commit()
         self.assertEqual(self.scalar('SELECT count(*) FROM description_ai_job'), 1)
 
@@ -860,7 +1104,7 @@ class DatabaseTests(unittest.TestCase):
                              {'has_separate_entrance': False, 'power_kw': 15,
                               'floors_total': 2, 'monthly_income': 65000})
             self.assertEqual(self.scalar("SELECT floor_number FROM market_supply WHERE external_obj_id='new'"), 0)
-            self.writer.save(record('new', description='Ещё одно описание', power_kw=20))
+            self.writer.save(record('new', description=original, power_kw=20))
             self.writer.commit()
             self.assertEqual(description_ai.process_queue(config), 0)
             self.assertEqual(post.call_count, 2)

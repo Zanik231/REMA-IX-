@@ -10,6 +10,21 @@ from rema_parser import browser_window, media, ru09
 
 
 class MediaTests(unittest.TestCase):
+    def test_browser_and_http_use_the_same_monthly_rent_evidence(self):
+        html = (Path(__file__).parent / 'fixtures/ru09_detail.html').read_text(encoding='utf-8')
+        html = html.replace('1 200 руб. за м<sup>2</sup> в год', '54 000 ₽').replace(
+            'Свободная продажа.', 'Арендная плата: 54 000 ₽ в месяц.')
+        record = ru09._read_card(ru09.new_record('123', 'rent'), html)
+        self.assertEqual(record['rent_period'], 'month')
+        page = Mock(url=record['url'])
+        page.content.return_value = html
+        page.goto.return_value = Mock(ok=True, status=200)
+        archive = media.MediaArchive(Path('.'), page, None, ())
+        self.assertEqual(archive._load_card(record, verify_price=True), html)
+        page.content.return_value = html.replace('в месяц', 'в год')
+        with self.assertRaisesRegex(media.MediaError, 'период'):
+            archive._load_card(record, verify_price=True)
+
     def test_closed_chromium_restarts_and_keeps_capturing_ru09_offline(self):
         from PIL import Image
 

@@ -91,7 +91,8 @@ internal static class Ui {
     public static FrameworkElement Dot(string color,double size=7) => new Ellipse{Width=size,Height=size,Fill=B(color),VerticalAlignment=VerticalAlignment.Center};
     public static Border Badge(string text) {
         bool ok=text=="Успешно"||text=="Работает", red=text=="Ошибка"||text=="Остановлена",
-            amber=text=="Есть ошибки"||text=="Частично"||text=="Не завершён"||text=="Пропущен", run=text=="Идёт сбор"||text=="В процессе";
+            amber=text=="Есть ошибки"||text=="Частично"||text=="Не завершён"||text=="Пропущен"||
+                  text=="Проверить"||text=="Пауза"||text=="С паузами", run=text=="Идёт сбор"||text=="В процессе";
         var fg=ok?"#087960":red?"#B8373E":amber?"#9C5C05":run?"#2359BB":Muted;
         var bg=ok?"#E2F6EE":red?"#FFECEE":amber?"#FFF2D9":run?"#E9F1FF":"#EEF2F6";
         var row=Stack(true);

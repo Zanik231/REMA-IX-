@@ -51,6 +51,11 @@ class ServiceControlTests(unittest.TestCase):
         self.send()
         self.assertIsNone(self.control.take())
 
+    def test_manual_full_rechecks_ru09_without_affecting_schedule(self):
+        self.opts.ru09_recheck_hours = 4
+        self.assertEqual(collection_options(self.opts, {"mode": "full"}, "a.log").ru09_recheck_hours, 0)
+        self.assertEqual(collection_options(self.opts, None, "b.log").ru09_recheck_hours, 4)
+
     def test_request_is_restricted_and_expires(self):
         for changed in ({"mode": "cmd"}, {"log": "bad"}, {"source": "../../"}, {"limit": -1},
                         {"id": 8}, {"ticket": "old"}, {"pages": "9999"}, {"kind": "other"}):

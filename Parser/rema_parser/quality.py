@@ -1,6 +1,6 @@
 """Проверка полей карточек и чисел, извлечённых из описаний."""
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from .standards import deal_name, finish_material
 
 
@@ -66,28 +66,51 @@ def cadastral_number(value):
     return numbers.pop() if len(numbers) == 1 else None
 
 
+def measurement_number(text):
+    """Число с десятичной запятой и возможной группировкой тысяч пробелами."""
+    integer, separator, fraction = text.strip().replace(",", ".").partition(".")
+    groups = integer.split()
+    if not groups or not all(group.isascii() and group.isdecimal() for group in groups):
+        return None
+    if len(groups) > 1 and (len(groups[0]) > 3 or any(len(group) != 3 for group in groups[1:])):
+        return None
+    fraction = fraction.strip()
+    if separator and not (fraction.isascii() and fraction.isdecimal()):
+        return None
+    return Decimal("".join(groups) + separator + fraction)
+
+
+def amount_before_unit(prefix):
+    """Проверяем число целиком, чтобы из «1 500 кг» нельзя было взять только 500."""
+    prefix = prefix.rstrip()
+    start = len(prefix)
+    while start and prefix[start - 1] in "0123456789., ":
+        start -= 1
+    token = prefix[start:].lstrip()
+    if token.startswith((", ", ". ")):
+        token = token[2:]
+    return measurement_number(token)
+
+
 def load_evidence(value, text):
     """Требуем число и единицу нагрузки на площадь, исключаем электрическую мощность."""
     if type(value) not in (int, float, Decimal):
         return False
-    line = " ".join((text or "").casefold().split()).replace("²", "2").replace("кв. м", "м2")
+    line = " ".join((text or "").casefold().split()).replace("²", "2")
+    line = line.replace("кв. м", "м2").replace("кв.м", "м2")
     line = line.replace(" на м2", "/м2").replace(" /", "/").replace("/ ", "/")
-    for part in line.split("/м2")[:-1]:
+    parts = line.split("/м2")
+    for part, tail in zip(parts, parts[1:]):
+        if tail and (tail[0].isalnum() or tail.lstrip().startswith("/")):
+            continue
         part = part.rstrip()
         if not any(w in part[-85:] for w in ("нагрузк", "пол ", "пола ", "перекрыти")):
             continue
         unit = next((u for u in ("кг","тонн","тонны","тонна","т") if part.endswith(u)), None)
         if not unit:
             continue
-        prefix = part[:-len(unit)].rstrip()
-        start = len(prefix)
-        while start and prefix[start-1] in "0123456789.,":
-            start -= 1
-        try:
-            amount = Decimal(prefix[start:].replace(",", "."))
-        except InvalidOperation:
-            continue
-        if amount / (1000 if unit == "кг" else 1) == Decimal(str(value)):
+        amount = amount_before_unit(part[:-len(unit)])
+        if amount is not None and amount / (1000 if unit == "кг" else 1) == Decimal(str(value)):
             return True
     return False
 

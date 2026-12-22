@@ -4,7 +4,8 @@ from itertools import count
 from math import isfinite
 from .geography import address_review, CITIES as KNOWN_CITIES, clean, is_cheremoshniki, is_zone, locality, street_parts, validated_address, PLACEHOLDERS, TOMSK_CITY
 from .materials import wall_material
-from .quality import normalize_fields
+from .quality import measurement_number, normalize_fields
+from .land_purpose import enrich as enrich_land
 from .property_types import OBJECT_TYPES, normalize_object_type
 
 RU09_SOURCE = "Ру09"
@@ -40,7 +41,9 @@ TYPE_UNKNOWN = "Не указано"
 AREA_UNITS = {
     "м2": ("sq_m", 1), "м²": ("sq_m", 1), "м^2": ("sq_m", 1),
     "кв.м": ("sq_m", 1), "кв.м.": ("sq_m", 1),
-    "га": ("hectare", 10000), "сот": ("sotka", 100),
+    "га": ("hectare", 10000), "га.": ("hectare", 10000),
+    "гектар": ("hectare", 10000), "гектара": ("hectare", 10000), "гектаров": ("hectare", 10000),
+    "сот": ("sotka", 100),
     "сот.": ("sotka", 100), "сотка": ("sotka", 100),
     "сотки": ("sotka", 100), "соток": ("sotka", 100),
 }
@@ -105,12 +108,77 @@ def coordinate_pair(latitude, longitude):
     return None, None
 
 
-def _number_and_unit(value):
+def _split_number_and_unit(value):
     text = sanitize_text(value)
     index = 0
     while index < len(text) and (text[index] in "0123456789.," or text[index].isspace()):
         index += 1
-    return to_float(text[:index]), text[index:].strip().lower()
+    return text[:index], text[index:].strip().lower()
+
+
+def _number_and_unit(value):
+    number, unit = _split_number_and_unit(value)
+    # Удаление всех пробелов превратило бы два разных значения «75 60» в 7560.
+    amount = measurement_number(number)
+    if amount is None:
+        return None, unit
+    value = float(amount)
+    return (value if isfinite(value) else None), unit
+
+
+_MEASUREMENT_FIELDS = {
+    "высота потолков": "ceiling_height_m",
+    "высота потолка": "ceiling_height_m",
+    "мощность электросети": "power_kw",
+    "электрическая мощность": "power_kw",
+    "выделенная мощность": "power_kw",
+    "мощность": "power_kw",
+    "нагрузка на пол": "floor_load_t_m2",
+    "допустимая нагрузка на пол": "floor_load_t_m2",
+}
+
+
+def _measurement_unit(text):
+    unit = "".join(text.casefold().split()).replace("²", "2").replace("кв.м.", "м2").replace("кв.м", "м2")
+    return unit.replace("нам2", "/м2").replace("kw", "квт")
+
+
+def building_measurements(fields):
+    """Числа из подписанных полей. Единица нужна в подписи или значении."""
+    candidates = {}
+    for label, raw in fields.items():
+        name, _, suffix = label.casefold().partition(",")
+        key = _MEASUREMENT_FIELDS.get(name.strip())
+        if not key:
+            continue
+        number, unit = _split_number_and_unit(raw)
+        value = measurement_number(number)
+        if value is None:
+            continue
+        declared, unit = _measurement_unit(suffix), _measurement_unit(unit)
+        if declared and unit and declared != unit:
+            continue
+        unit = unit or declared
+        if key == "power_kw":
+            if unit != "квт" or value != value.to_integral_value() or not 1 <= value <= 2_147_483_646:
+                continue
+            value = int(value)
+        elif key == "ceiling_height_m":
+            value = float(value)
+            if unit != "м" or not 0.01 <= value <= 99.99:
+                continue
+        else:
+            if unit not in ("т/м2", "кг/м2"):
+                continue
+            value = float(value)
+            if unit == "кг/м2":
+                value /= 1000
+            if not 0.01 <= value <= 999.99:
+                continue
+        candidates.setdefault(key, set()).add(value)
+    # Разные подписи могут дублировать один параметр. При расхождении
+    # оставляем исходное значение из структурированных данных площадки.
+    return {key: values.pop() for key, values in candidates.items() if len(values) == 1}
 
 
 def area_unit_code(unit_raw):
@@ -171,16 +239,20 @@ _PRICE_PERIODS = {
 }
 _PRICE_AREAS = {
     prefix + unit: factor
-    for factor, units in ((1, ("кв.м.", "кв.м", "м^2", "м²", "м2")),
-                          (100, ("сотку", "сотка", "сот.", "сот")),
-                          (10000, ("гектар", "га")))
-    for unit in units for prefix in ("за", "/")
+    for factor, units in ((1, ("кв.м.", "кв.м", "квм", "м^2", "м²", "м2")),
+                          (100, ("сотку", "сотка", "сот.", "сот", "сотки", "соток")),
+                          (10000, ("гектар", "гектара", "гектаров", "га", "га.")))
+    for unit in units for prefix in ("за", "/", "за1", "/1")
 }
 # Длинные пометки идут первыми. «Плюс НДС» тоже заканчивается на «с НДС».
 _VAT_SUFFIXES = sorted((
     "сндс", "безндс", "+ндс", "плюсндс", "включаяндс", "невключаяндс", "вт.ч.ндс",
     "сучетомндс", "безучетандс", "ндсвключен", "ндсневключен", "ндснеоблагается",
 ), key=len, reverse=True)
+_PRICE_NOTES = {
+    "", "ндс", "торг", "торгвозможен", "возможенторг", "безкомиссии",
+    "коммунальныеплатеживключены", "коммунальныеуслугивключены",
+}
 
 
 def without_vat_rate(text):
@@ -209,24 +281,27 @@ def _price_units(units):
 def parse_price(text):
     """Только значение отдельного ценового блока и его собственные единицы."""
     value, units = _number_and_unit(text)
+    return _price_from_units(value, _price_units(units))
+
+
+def _price_from_units(value, units):
     if value is None or value < 0:
         return {}
-    units = _price_units(units)
     multiplier = 1
-    for scale, factor in (("млн", 1000000), ("тыс", 1000)):
-        if units.startswith(scale):
+    for factor, scales in ((1_000_000, ("миллионов", "миллиона", "миллион", "млн")),
+                           (1_000, ("тысячи", "тысяча", "тысяч", "тыс", "т."))):
+        scale = next((token for token in scales if units.startswith(token)), None)
+        if scale:
             units = units[len(scale):].removeprefix(".")
             multiplier = factor
             break
-    if multiplier == 1 and units.startswith("т.р."):
-        units, multiplier = units[4:], 1000
+    # Обязательна явная валюта. Без неё «1,5 млн» может быть указано в другой валюте.
+    for currency in ("руб.", "рублей", "рубля", "рубль", "руб", "₽", "р.", "р"):
+        if units.startswith(currency):
+            units = units[len(currency):]
+            break
     else:
-        for currency in ("руб.", "рублей", "рубля", "рубль", "руб", "₽", "р."):
-            if units.startswith(currency):
-                units = units[len(currency):]
-                break
-        else:
-            return {}
+        return {}
 
     # Площадка может поставить период до или после единицы площади.
     basis = "total"
@@ -245,32 +320,69 @@ def parse_price(text):
             break
         else:
             return {}
-    amount = value * multiplier
-    if not isfinite(amount):
+    amount = round(value * multiplier, 2)
+    # price_amount и source_price_per_m2 имеют тип NUMERIC(15,2).
+    if not 0 <= amount < 10**13:
         return {}
-    return {"price": round(amount, 2), "price_basis": basis, "rent_period": _PRICE_PERIODS[units]}
+    return {"price": amount, "price_basis": basis, "rent_period": _PRICE_PERIODS[units]}
 
 
 def parse_price_block(text):
-    main, _, remainder = text.partition("(")
-    price = parse_price(main)
-    # Ставка в скобках не заменяет нераспознанную основную цену.
-    if price.get("price_basis") != "total":
-        return price
-    while remainder:
-        label, close, rest = remainder.partition(")")
-        if not close:
-            break
-        rate = parse_price(label)
-        if rate.get("price_basis") == "per_sqm":
-            price.update(source_price_per_m2=rate["price"],
-                         source_price_per_m2_rent_period=rate["rent_period"])
-            break
-        # Между суммой и ставкой может быть отдельная скобка с НДС.
-        if "ндс" not in label.casefold() or not rest.lstrip().startswith("("):
-            break
-        remainder = rest.lstrip()[1:]
+    """«(за м²)» уточняет сумму, «(500 ₽/м²)» задаёт отдельную ставку."""
+    if "(" not in text:
+        return parse_price(text)
+    text = text.strip()
+    if text.endswith(")."):
+        text = text[:-1]
+    main, *annotations = text.split("(")
+    value, units = _number_and_unit(main)
+    if value is None or not units:
+        return {}
+    parts = [_price_units(units)]
+    rate = None
+    for annotation in annotations:
+        label, close, tail = annotation.partition(")")
+        if not close or not label.strip():
+            return {}
+        candidate = parse_price(label)
+        if candidate:
+            if rate or candidate["price_basis"] != "per_sqm":
+                return {}
+            rate = candidate
+        elif (unit := _price_units(label.casefold())) not in _PRICE_NOTES:
+            # Единица и период проходят те же проверки, что и без скобок.
+            parts.append(unit)
+        parts.append(_price_units(tail.casefold()))
+    price = _price_from_units(value, "".join(parts))
+    if rate:
+        if price.get("price_basis") != "total":
+            return {}
+        price.update(source_price_per_m2=rate["price"],
+                     source_price_per_m2_rent_period=rate["rent_period"])
     return price
+
+
+def remove_old_prices(nodes):
+    """Убираем зачёркнутую сумму и её НДС только из ценовых блоков карточки."""
+    crossed = ("s", "del", "strike")
+    for node in reversed(nodes):
+        if node.name in crossed or node.find_parent(crossed):
+            node.decompose()
+        else:
+            for old in reversed(node.find_all(crossed)):
+                old.decompose()
+
+
+def unsupported_rent_period(label):
+    """Короткий тариф в соседнем элементе не даёт сохранить сумму без периода."""
+    text = sanitize_text(label).casefold().lstrip("( ")
+    if text.startswith(("посуточно", "почасово", "понедельно")):
+        return True
+    for prefix in ("/", "за ", "в "):
+        if text.startswith(prefix):
+            unit = text[len(prefix):].lstrip().split(" ", 1)[0].rstrip(".,)")
+            return unit in ("сут", "сутки", "день", "час", "ч", "нед", "неделю")
+    return False
 
 
 def _is_house_token(token):
@@ -435,6 +547,10 @@ class SourceError(Exception):
 class SourcePaused(SourceError):
     """Обход площадки остановлен до следующего запуска."""
 
+    def __init__(self, message, *, planned=False):
+        super().__init__(message)
+        self.planned = planned
+
 
 def listing_pages(max_pages, start=1):
     """В полном сборе конец выдачи определяет сама площадка."""
@@ -458,7 +574,35 @@ def new_listing(source, ext_id, url, operation, *, checked_at=None):
     }
 
 
-def normalize_listing(record, *, independent_rate=False):
+def price_consistency(record):
+    """Сверяем сумму с независимой ставкой за м². Нельзя сравнивать разные периоды напрямую."""
+    if record.get("price_basis") != "total" or any(record.get(k) in
+            ("auction_start", "negotiable", "on_request", "unverified", "absent", "parse_error")
+            for k in ("price_status", "_price_state")):
+        return None
+    total, rate, area = (to_float(record.get(k)) for k in ("price", "source_price_per_m2", "area_m2"))
+    if not (total and total > 1 and area and area > 0 and rate and rate > 0):
+        return None
+    period = None
+    ratio = 1
+    if record.get("operation_kind") == "rent":
+        period = record.get("rent_period")
+        rate_period = record.get("source_price_per_m2_rent_period")
+        if period not in ("month", "year") or rate_period not in ("month", "year"):
+            return None
+        if period != rate_period:
+            ratio = 12 if period == "year" else 1/12
+    expected = rate * area * ratio
+    if not isfinite(expected):
+        return None
+    # Учитываем округление ставки площадкой до рубля или копейки.
+    rounding = (.5 if rate.is_integer() else .005) * area * ratio
+    matched = abs(total - expected) <= max(.01, .05 * total, rounding)
+    return dict(status="matched" if matched else "conflict", total=total,
+                expected=round(expected, 2), rate=rate, period=period)
+
+
+def normalize_listing(record, *, independent_rate=False, land_params=None):
     normalize_fields(record)
     if '_address_review' not in record:
         record['_address_review'] = address_review(record)
@@ -471,6 +615,7 @@ def normalize_listing(record, *, independent_rate=False):
         record["wall_material"] = wall_material(record["wall_material"], strict=True)
     raw_type = sanitize_text(record.get("object_type_raw"))
     record["object_type"] = normalize_object_type(raw_type, record.get("object_view"))
+    enrich_land(record, land_params)
     area = area_to_m2(to_float(record.get("area_raw")), record.get("area_unit_raw"))
     record["area_m2"] = area
     record["price_per_m2"] = None
@@ -489,6 +634,7 @@ def normalize_listing(record, *, independent_rate=False):
         record["source_price_per_m2_rent_period"] = None
     elif not independent_rate and record["source_price_per_m2"] is not None and record["source_price_per_m2_rent_period"] is None:
         record["source_price_per_m2_rent_period"] = record.get("rent_period")
+    record["_price_check"] = price_consistency(record)
     return record
 
 

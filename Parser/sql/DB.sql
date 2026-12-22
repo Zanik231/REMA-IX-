@@ -3,6 +3,14 @@ BEGIN;
 -- ==========================================================
 -- 1. ОЧИСТКА БАЗЫ ДАННЫХ (для безопасного перезапуска)
 -- ==========================================================
+DROP TABLE IF EXISTS listing_decision;
+DROP TABLE IF EXISTS profile_cadastre_pin CASCADE;
+DROP TABLE IF EXISTS listing_priority;
+DROP TABLE IF EXISTS listing_vision;
+DROP TABLE IF EXISTS description_ai_cache;
+DROP TABLE IF EXISTS listing_change;
+DROP TABLE IF EXISTS listing_diagnostic;
+DROP TABLE IF EXISTS listing_repost;
 DROP TABLE IF EXISTS description_ai_job;
 DROP TABLE IF EXISTS spec_market_deal CASCADE;
 DROP TABLE IF EXISTS spec_building CASCADE;

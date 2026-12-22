@@ -1,5 +1,6 @@
 from contextlib import redirect_stdout
 from io import StringIO
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -52,7 +53,7 @@ class CollectionProgressTests(unittest.TestCase):
         infer.assert_not_called()
 
     def test_log_keeps_console_stdout_and_stderr_visible(self):
-        with TemporaryDirectory() as directory:
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {"REMA_LOG_DIR": directory}):
             logfile = Path(directory) / 'run.log'
             console = StringIO()
             def collect(args):

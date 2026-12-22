@@ -100,19 +100,32 @@ def reserve_sources(directory, sources):
         yield
 
 
-def run_service(run_once, minutes, control=None):
-    """Обычные ошибки сбора не останавливают службу и не ускоряют повторы."""
+def run_service(run_once, minutes, control=None, *, recovery_root=None):
+    """Возобновление отдельных источников не сдвигает срок полного сбора."""
     try:
         following = control.restore(minutes) if control else None
         if following:
             print(f"[Служба] Следующий сбор в {following:%Y-%m-%d %H:%M:%S} (Томск).", flush=True)
         while True:
             request = control.wait(following) if control and following else None
+            if recovery_root and following:
+                from .recovery import pending, take_due
+                jobs = pending(recovery_root,include_reserved=True)
+                due = following.timestamp()
+                time.sleep(max(0, min(due, min(jobs.values(), default=due)) - time.time()))
+                if time.time() < due:
+                    request = take_due(recovery_root, jobs)
+                    if not request:
+                        time.sleep(max(0, due - time.time()))
             custom = request is not None and request["mode"] != "full"
-            action = "выборочный сбор" if custom else "полный сбор"
+            action = ("повтор площадок" if custom and request["mode"] == "recovery"
+                      else "выборочный сбор" if custom else "полный сбор")
             print(f"[Служба] {now_dt().astimezone(TOMSK_TIMEZONE):%Y-%m-%d %H:%M:%S} Томск. Начинаю {action}.", flush=True)
             try:
-                code = run_once(control.begin(request, following)) if control else run_once()
+                if control:
+                    code = run_once(control.begin(request, following))
+                else:
+                    code = run_once(request) if recovery_root else run_once()
             except Exception:
                 traceback.print_exc()
                 code = 1
@@ -123,7 +136,7 @@ def run_service(run_once, minutes, control=None):
             print(f"[Служба] Код {code}. Следующий сбор в {following:%Y-%m-%d %H:%M:%S} (Томск).", flush=True)
             if control:
                 control.finish(following, code)
-            else:
+            elif not recovery_root:
                 time.sleep(minutes * 60)
     except KeyboardInterrupt:
         pass

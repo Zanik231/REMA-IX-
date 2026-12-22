@@ -13,6 +13,11 @@ def price_block(amount="8 500 000", suffix="за всё"):
 
 
 class AvitoRegressionTests(unittest.TestCase):
+    def test_expired_recommended_item_cannot_confirm_removal(self):
+        body = '<h1>Страница временно недоступна</h1><article data-marker="item"><p>Объявление истекло</p></article>'
+        self.assertFalse(avito.expired_page(body))
+        self.assertTrue(avito.expired_page("<p>Объявление истекло</p>"))
+
     def test_publication_date_uses_tomsk_calendar_day(self):
         body = html() + '<time datetime="2026-03-16T19:00:00Z"></time>'
         self.assertEqual(str(avito._detail(body, 'sale', URL)['date_published']), '2026-03-17')
@@ -56,6 +61,15 @@ class AvitoRegressionTests(unittest.TestCase):
                 self.assertIsNone(row['source_price_per_m2'])
                 self.assertIsNone(row['rent_period'])
                 self.assertIsNone(row['has_nds'])
+
+    def test_adjacent_other_fields_cannot_supply_a_rate(self):
+        price = '<div><span data-marker="item-view/item-price">60 000 ₽</span></div>'
+        for attrs in ('data-marker="item-view/item-params"', 'itemprop="address"'):
+            with self.subTest(attrs=attrs):
+                body = html() + price + f'<div {attrs}><div>500 ₽ за м²</div></div>'
+                row = avito._detail(body, 'rent', URL)
+                self.assertEqual(row['price'], 60000)
+                self.assertIsNone(row['source_price_per_m2'])
 
     def test_type_from_last_breadcrumb_only_when_known_and_same_listing(self):
         path = [{'name': 'Продам'}, {'name': 'Торговое помещение'}]

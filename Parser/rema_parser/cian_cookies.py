@@ -8,6 +8,18 @@ from .records import SourceError
 from .settings import PROJECT_ROOT
 
 
+def expiry_notice(filename=None):
+    """Срок HTTP-only cookies служит подсказкой, сайт может отозвать сессию раньше."""
+    try:
+        times = [c["expires"] for c in read_browser_cookies(filename)
+                 if c.get("httpOnly") and c.get("expires")]
+    except SourceError:
+        return ""
+    if times and min(times) - time.time() <= 86400:
+        return "в течение суток истекает часть cookies, проверьте вход"
+    return ""
+
+
 def read_browser_cookies(filename=None):
     configured = filename or os.getenv("REMA_CIAN_COOKIES_FILE")
     path = PROJECT_ROOT / (configured or "config/cian-browser-cookies.json")

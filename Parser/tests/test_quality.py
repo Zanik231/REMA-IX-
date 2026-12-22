@@ -51,6 +51,19 @@ class QualityTests(unittest.TestCase):
             self.assertEqual(checked_fact("floor_load_t_m2",value,text), value)
         self.assertIsNone(checked_fact("floor_load_t_m2",500,"нагрузка 500 кг/м²"))
 
+    def test_grouped_measurements_require_the_entire_number(self):
+        for text, field, expected, wrong in (
+            ("Нагрузка на пол 1 500 кг/м²", "floor_load_t_m2", 1.5, 0.5),
+            ("Нагрузка на пол, 1\u202f250 кг на кв.м", "floor_load_t_m2", 1.25, 0.25),
+            ("Мощность 1\xa0500,0 кВт.", "power_kw", 1500, 500),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(checked_fact(field, expected, text), expected)
+                self.assertIsNone(checked_fact(field, wrong, text))
+        for text in ("Нагрузка на пол 1 50 кг/м²", "Нагрузка на пол 50 кг/м20",
+                     "Нагрузка на пол 50 кг/м²/ч"):
+            self.assertIsNone(checked_fact("floor_load_t_m2", 0.05, text), text)
+
     def test_generated_facts(self):
         fields={"building_year":{"s":1,"v":2030}, "power_kw":{"s":1,"v":150},
                 "floor_load_t_m2":{"s":1,"v":150}, "land_vri":{"s":2,"v":"доставка суши"}}

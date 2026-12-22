@@ -11,7 +11,7 @@ $compiler = Get-ChildItem -LiteralPath "$env:ProgramFiles\dotnet\sdk" -Directory
 if(!$compiler){ throw 'Build requires .NET SDK 8 or later' }
 $csc = Join-Path $compiler.FullName 'Roslyn\bincore\csc.dll'
 $refs = foreach ($dll in @('mscorlib','System','System.Core','System.Xml','System.Xaml','System.ServiceProcess','System.Web.Extensions','WPF\PresentationFramework','WPF\PresentationCore','WPF\WindowsBase')) {"/r:$framework\$dll.dll"}
-$src = foreach ($file in @('App.cs','Pages.cs','Ui.cs','Data.cs','Server.cs','ServicePage.cs')) {Join-Path $root $file}
+$src = foreach ($file in @('App.cs','Pages.cs','Ui.cs','Data.cs','Server.cs','ServicePage.cs','Statistics.cs')) {Join-Path $root $file}
 $options=@('/noconfig','/nostdlib+','/nologo','/langversion:10.0','/codepage:65001','/deterministic+','/optimize+')
 Push-Location -LiteralPath $work
 try {
