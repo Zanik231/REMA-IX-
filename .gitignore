@@ -5,6 +5,11 @@
 
 # dotenv files
 .env
+/.env.*
+!/.env.example
+/backend/local-data/
+/backend/.venv/
+/backend/.pytest_cache/
 
 # User-specific files
 *.rsuser

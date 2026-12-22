@@ -1,0 +1,25 @@
+services:
+  backend:
+    build: ./backend
+    environment:
+      DATABASE_URL: ${LANDSCOPE_DATABASE_URL:?Run start-local.ps1 first}
+      APP_PUBLIC_URL: http://localhost:${APP_PORT:-8081}
+      AUTH_REQUIRED_FOR_DATA: "true"
+      AUTH_COOKIE_SECURE: "false"
+      JWT_SECRET: ${JWT_SECRET:?Run start-local.ps1 first}
+      MEDIA_DIR: /app/media
+    volumes:
+      - ./backend/local-data:/app/local-data
+      - ./Parser/media:/app/media:ro
+    restart: unless-stopped
+
+  web:
+    image: nginx:alpine
+    ports:
+      - "127.0.0.1:${APP_PORT:-8081}:80"
+    volumes:
+      - ./frontend:/usr/share/nginx/html:ro
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - backend
+    restart: unless-stopped

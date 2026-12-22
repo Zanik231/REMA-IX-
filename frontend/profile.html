@@ -1,0 +1,444 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    
+    <script src="/js/auth-client.js?v=9"></script>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Личный кабинет · оценщик-плюс</title>
+    <link rel="stylesheet" href="/css/catalog.css?v=20261203r3" />
+    <link rel="stylesheet" href="/css/section-menu.css?v=20261203r3" />
+    <link rel="stylesheet" href="/css/catalog-layout.css?v=20261203r3" />
+    <link rel="stylesheet" href="/css/typography.css?v=1" />
+    <link rel="stylesheet" href="/css/profile.css?v=20261203" />
+    <script src="/js/section-menu.js?v=20261203r3" defer></script>
+    <script src="/js/profile.js?v=20261203d" defer></script>
+    <script src="/js/profile-layout.js?v=3" defer></script>
+    <link rel="stylesheet" href="/css/profile-revisions.css?v=15" />
+    <link rel="icon" type="image/svg+xml" href="/assets/brand-property.svg?v=4" />
+    <link rel="stylesheet" href="/css/brand-mark.css?v=15" />
+  </head>
+  <body>
+    <header class="header">
+      
+    <div class="shell header-inner">
+        <a class="brand" href="/index.html">
+          <span class="logo"><img src="/assets/brand-property.svg?v=4" alt="" /></span>
+          <span>
+            <strong>оценщик-плюс</strong>
+          </span>
+        </a>
+        <nav class="section-nav section-nav-actions" aria-label="Отчёты и аналоги">
+          <div class="section-tab">
+            <a class="section-action" href="/report/quarterly/?section=commercial">Отчёт по рынку</a>
+          </div>
+          <div class="section-tab">
+            <a class="section-action" role="button" tabindex="0" aria-haspopup="true">
+              Подбор аналогов
+            </a>
+            <details>
+              <summary aria-label="Разделы: Подбор аналогов"> </summary>
+              <div class="section-links">
+                <a data-section="commercial" href="/index.html"> Коммерческая недвижимость </a>
+                <a data-section="residential" aria-disabled="true">Жилая недвижимость <span class="coming-badge">Скоро</span></a>
+                <a data-section="land" aria-disabled="true">Земельные участки <span class="coming-badge">Скоро</span></a>
+              </div>
+            </details>
+          </div>
+        </nav><a class="header-profile-link" href="/profile.html">Личный кабинет</a>
+        <button
+          class="icon-button"
+          id="theme"
+          type="button"
+          aria-label="Переключить цветовую тему"
+          aria-pressed="false"
+        >
+          ◐
+        </button>
+      </div>
+    </header>
+
+    <main class="shell profile-page">
+      <section class="profile-hero">
+        <div class="profile-orbits" aria-hidden="true">
+          <span class="profile-orbit orbit-outer"></span>
+          <span class="profile-orbit orbit-inner"></span>
+          <span class="orbit-node node-one"></span>
+          <span class="orbit-node node-two"></span>
+        </div>
+        <svg
+          class="profile-circuit"
+          viewBox="0 0 1100 240"
+          preserveAspectRatio="xMidYMid slice"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <g fill="none" stroke="currentColor" stroke-width="1">
+            <path
+              d="M0 35h75l22 22h85l26-26h125M0 50h60l24 24h80l30-30h95M0 185h65l30-30h110l25 25h100M0 203h80l30-30h85l27 27h65"
+            />
+            <path
+              d="M1100 35h-92l-24 24h-74l-30-30h-80M1100 50h-78l-25 25h-100l-25-25h-45M1100 192h-70l-32-32h-92l-30 30h-85M1100 210h-85l-32-32h-65l-30 30h-60"
+            />
+            <circle cx="333" cy="31" r="4" />
+            <circle cx="289" cy="44" r="3" />
+            <circle cx="330" cy="180" r="4" />
+            <circle cx="287" cy="200" r="3" />
+            <circle cx="800" cy="29" r="4" />
+            <circle cx="827" cy="50" r="3" />
+            <circle cx="791" cy="190" r="4" />
+            <circle cx="828" cy="208" r="3" />
+          </g>
+        </svg>
+        <div>
+          <p class="profile-eyebrow">ВАШЕ ПРОСТРАНСТВО · OCENSHIK-PLUS</p>
+          <h1>Личный кабинет</h1>
+          <p>Профиль, подписка и безопасность — в одном месте.</p>
+        </div>
+        <span class="hero-mark" aria-hidden="true"><img src="/assets/brand-property.svg?v=5" alt="" /></span>
+      </section>
+      <p id="profile-status" role="status">Загружаем данные аккаунта…</p>
+      <div class="profile-layout" hidden id="profile-content">
+        <aside class="profile-panel identity">
+          <div class="identity-atmosphere" aria-hidden="true">
+            <i class="identity-mist mist-one"></i>
+            <i class="identity-mist mist-two"></i>
+            <svg class="identity-flow" viewBox="0 0 320 480" preserveAspectRatio="none">
+              <path d="M-70 390 C40 260 190 430 350 180" />
+              <path d="M-40 440 C80 280 180 470 360 240" />
+              <path d="M-60 340 C100 200 170 390 360 140" />
+            </svg>
+          </div>
+          <div class="profile-avatar" id="profile-avatar" aria-hidden="true">L</div>
+          <h2 id="display-name">Пользователь</h2>
+          <p id="account-email"></p>
+          <button type="button" class="profile-secondary-btn" id="verify-email-btn" hidden>Подтвердить почту</button>
+          <div id="verify-email-dev" class="dev-link-box" hidden><a id="verify-email-dev-link" href="#">Подтвердить по dev-ссылке ↗</a></div>
+          <nav class="profile-local-nav" aria-label="Разделы кабинета">
+            <a href="#settings">
+              <span class="profile-nav-number" aria-hidden="true"
+                ><svg viewBox="0 0 24 24">
+                  <circle cx="12" cy="8" r="3" />
+                  <path d="M5 20v-2a7 7 0 0 1 14 0v2" /></svg
+              ></span>
+              <span class="profile-nav-copy"
+                ><strong>Профиль</strong><small>Личные настройки</small></span
+              >
+              <span class="profile-nav-arrow" aria-hidden="true">↗</span>
+            </a>
+            <a href="#subscription">
+              <span class="profile-nav-number" aria-hidden="true"
+                ><svg viewBox="0 0 24 24">
+                  <rect x="3" y="5" width="18" height="14" rx="3" />
+                  <path d="M3 10h18m-14 5h4" /></svg
+              ></span>
+              <span class="profile-nav-copy"
+                ><strong>Подписка</strong><small>Тариф и команда</small></span
+              >
+              <span class="profile-nav-arrow" aria-hidden="true">↗</span>
+            </a>
+            <a href="#team">
+              <span class="profile-nav-number" aria-hidden="true"
+                ><svg viewBox="0 0 24 24">
+                  <circle cx="9" cy="8" r="3" />
+                  <circle cx="17" cy="9" r="2.5" />
+                  <path d="M3 20v-2a6 6 0 0 1 12 0v2m2-1h4v-1a4 4 0 0 0-3-3.8" /></svg
+              ></span>
+              <span class="profile-nav-copy"
+                ><strong>Команда</strong><small>Участники и устройства</small></span
+              >
+              <span class="profile-nav-arrow" aria-hidden="true">↗</span>
+            </a>
+            <a href="#security">
+              <span class="profile-nav-number" aria-hidden="true"
+                ><svg viewBox="0 0 24 24">
+                  <rect x="5" y="10" width="14" height="11" rx="3" />
+                  <path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2" /></svg
+              ></span>
+              <span class="profile-nav-copy"
+                ><strong>Безопасность</strong><small>Смена пароля</small></span
+              >
+              <span class="profile-nav-arrow" aria-hidden="true">↗</span>
+            </a>
+          </nav>
+        </aside>
+        <div class="profile-main">
+          <section class="profile-panel" id="settings">
+            <p class="profile-eyebrow">01 / ПРОФИЛЬ</p>
+            <h2>Настройки профиля</h2>
+            <p class="profile-muted"
+              >Имя профиля сохраняется в этом браузере для вашего аккаунта.</p
+            >
+            <form id="profile-form">
+              <label for="profile-name">Имя</label>
+              <input id="profile-name" maxlength="80" autocomplete="name" placeholder="Ваше имя" />
+              <label for="profile-email">Почта аккаунта</label>
+              <input id="profile-email" readonly />
+              <button class="profile-primary" type="submit">Сохранить</button>
+              <span id="save-status" role="status"></span>
+            </form>
+          </section>
+
+          <section class="profile-panel subscription-panel" id="subscription">
+            <a class="profile-back" href="#settings">← К настройкам профиля</a>
+            <div class="profile-section-heading">
+              <div>
+                <p class="profile-eyebrow">02 / ВАШ ТАРИФ</p>
+                <h2>Подписка для вашей команды</h2>
+              </div>
+              <span class="profile-badge">2 устройства на пользователя</span>
+            </div>
+            <p class="profile-muted">Выберите состав команды и срок подписки.</p>
+            <fieldset class="subscription-period">
+              <legend>Срок подписки</legend>
+              <label
+                ><input type="radio" name="period" value="1" checked /><span>1 месяц</span></label
+              >
+              <label><input type="radio" name="period" value="6" /><span>6 месяцев</span></label>
+              <label><input type="radio" name="period" value="12" /><span>12 месяцев</span></label>
+            </fieldset>
+            <fieldset class="subscription-plans">
+              <legend class="visually-hidden">Количество пользователей</legend>
+              <label class="subscription-plan">
+                <input type="checkbox" name="plan" value="solo" checked />
+                <span class="plan-art" aria-hidden="true"
+                  ><span class="plan-serial">01</span
+                  ><svg viewBox="0 0 160 100">
+                    <circle cx="80" cy="35" r="15" />
+                    <path d="M48 83c0-24 64-24 64 0" />
+                    <ellipse cx="80" cy="52" rx="63" ry="36" /></svg
+                  ><span class="plan-rail">SOLO / OCENSHIK-PLUS</span></span
+                >
+                <span class="plan-top"
+                  ><strong>Индивидуальный</strong><span class="plan-choice" aria-hidden="true">✓</span></span
+                >
+                <span class="plan-caption">Для самостоятельной работы</span>
+                <span class="plan-price">3 490 <small>₽ / месяц</small></span>
+                <span class="plan-features">1 пользователь<br />2 устройства</span>
+              </label>
+              <label class="subscription-plan">
+                <input type="checkbox" name="plan" value="team" />
+                <span class="plan-art" aria-hidden="true"
+                  ><span class="plan-serial">02</span
+                  ><svg viewBox="0 0 160 100">
+                    <circle cx="80" cy="31" r="13" />
+                    <circle cx="42" cy="45" r="10" />
+                    <circle cx="118" cy="45" r="10" />
+                    <path
+                      d="M56 78c0-22 48-22 48 0M21 82c0-18 28-18 28 0m62 0c0-18 28-18 28 0"
+                    /></svg
+                  ><span class="plan-rail">TEAM / OCENSHIK-PLUS</span></span
+                >
+                <span class="plan-top"
+                  ><strong>Для команды</strong
+                  ><span class="plan-choice" aria-hidden="true">✓</span></span
+                >
+                <span class="plan-caption">Для небольшой команды</span>
+                <span class="plan-price">4 990 <small>₽ / месяц</small></span>
+                <span class="plan-features">До 3 пользователей<br />По 2 устройства</span>
+              </label>
+              <label class="subscription-plan">
+                <input type="checkbox" name="plan" value="unlimited" />
+                <span class="plan-art" aria-hidden="true"
+                  ><span class="plan-serial">03</span
+                  ><svg viewBox="0 0 160 100">
+                    <path d="M80 50c-18-32-54-31-54 0s36 32 54 0 54-31 54 0-36 32-54 0Z" />
+                    <circle cx="80" cy="50" r="43" /></svg
+                  ><span class="plan-rail">UNLIMITED / OCENSHIK-PLUS</span></span
+                >
+                <span class="plan-top"
+                  ><strong>Для организации</strong
+                  ><span class="plan-choice" aria-hidden="true">✓</span></span
+                >
+                <span class="plan-caption">Для большой команды</span>
+                <span class="plan-price">6 990 <small>₽ / месяц</small></span>
+                <span class="plan-features"
+                  >Неограниченно пользователей<br />По 2 устройства</span
+                >
+              </label>
+            </fieldset>
+            <div class="subscription-summary">
+              <div
+                ><small>Выбранный тариф</small
+                ><strong id="subscription-total">Индивидуальный · 1 месяц · 3 490 ₽</strong
+                ><p id="subscription-note">Стоимость за месяц</p></div
+              >
+              <button class="profile-primary" type="button" id="save-subscription"
+                >Сохранить выбор</button
+              >
+            </div>
+                        <div id="subscription-status" role="status" aria-live="polite" hidden></div>
+            <div id="orders-history-panel" class="orders-history-panel" hidden></div>
+            <div class="demo-offer">
+              <span class="demo-symbol" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4" /></svg>
+              </span>
+              <div>
+                <strong id="quota-summary-title">Демо · 5 выгрузок</strong>
+                <p id="quota-summary-desc">Доступно 5 демо-выгрузок. Разовая выгрузка — 490 ₽.</p>
+              </div>
+              <button type="button" class="profile-secondary-btn" id="buy-single-export">Разовая выгрузка · 490 ₽</button>
+            </div>
+          </section>
+          <section class="profile-panel" id="team">
+            <a class="profile-back" href="#settings">← К настройкам профиля</a>
+            <div class="profile-section-heading">
+              <div>
+                <p class="profile-eyebrow">03 / ОРГАНИЗАЦИЯ И КОМАНДА</p>
+                <h2 id="org-title">Команда</h2>
+              </div>
+              <span class="profile-badge" id="org-seats-badge">1 / 1</span>
+            </div>
+            <p class="profile-muted" id="org-sub-info">Загружаем состав организации…</p>
+            <div id="org-members-list" class="team-members-list"></div>
+            <div class="profile-subblock" id="devices-block">
+                <div class="profile-subblock-head">
+                  <h4>Ваши устройства (<span id="devices-count">0/2</span>)</h4>
+                  <button type="button" class="profile-secondary-btn" id="bind-current-device-btn">Привязать это устройство</button>
+                </div>
+                <p id="devices-status" class="profile-muted"></p>
+                <div id="devices-list" class="devices-list"></div>
+              </div>
+
+            <form id="org-invite-form" class="inline-action-form" hidden novalidate>
+              <input id="org-invite-email" type="email" maxlength="255" placeholder="colleague@example.com" required />
+              <button type="submit" class="profile-primary">Пригласить в команду</button>
+            </form>
+            <p id="org-invite-status" class="profile-muted" role="status"></p>
+            <div id="org-invite-dev" class="dev-link-box" hidden>
+              <strong>Dev-ссылка приглашения:</strong>
+              <a id="org-invite-dev-link" href="#">Открыть ссылку ↗</a>
+              <code id="org-invite-dev-token"></code>
+            </div>
+            <form id="org-accept-form" class="inline-action-form">
+              <input id="org-accept-token" type="text" placeholder="Токен приглашения в чужую команду (если есть)" />
+              <button type="submit" class="profile-secondary-btn">Принять токен</button>
+            </form>
+            <p id="org-accept-status" class="profile-muted" role="status"></p>
+          </section>
+
+          <section class="profile-panel security-studio" id="security">
+            <div class="security-intro">
+              <p class="profile-eyebrow">03 / БЕЗОПАСНОСТЬ</p>
+              <h2>Ваш аккаунт.<br />Ваш контроль.</h2>
+              <p class="security-lead">Обновите пароль — и продолжайте работу спокойно.</p>
+              <div class="security-art" aria-hidden="true">
+                <div class="security-ring"></div>
+                <div class="security-key"
+                  ><svg viewBox="0 0 80 80">
+                    <circle cx="29" cy="30" r="13" />
+                    <path d="m39 40 20 20m-7-7 7-7m-1 13 6-6" /></svg
+                ></div>
+                <span class="security-orbit-dot"></span>
+              </div>
+
+            </div>
+            <div class="security-form-panel">
+              <div class="security-form-heading"
+                ><h3>Новый пароль</h3
+                ><p>После сохранения остальные устройства выйдут из аккаунта.</p></div
+              >
+              <form id="password-form" class="password-form" novalidate>
+                <div class="password-field">
+                <label for="password-current">Текущий пароль</label>
+                <div class="password-input-wrap">
+                  <input
+                    id="password-current"
+                    name="currentPassword"
+                    type="password"
+                    autocomplete="current-password"
+                    required
+                    maxlength="72"
+                    placeholder="Введите текущий пароль"
+                  />
+                  <button
+                    type="button"
+                    class="password-visibility"
+                    data-password-toggle="password-current"
+                    aria-label="Показать текущий пароль"
+                    aria-pressed="false"
+                    >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+                      <circle cx="12" cy="12" r="3" />
+                      <path class="password-eye-slash" d="m3 3 18 18" />
+                    </svg>
+                  </button
+                  >
+                  </div>
+                </div>
+                <div class="password-field">
+                <label for="password-new">Новый пароль</label>
+                <div class="password-input-wrap">
+                  <input
+                    id="password-new"
+                    name="newPassword"
+                    type="password"
+                    autocomplete="new-password"
+                    required
+                    minlength="8"
+                    maxlength="72"
+                    placeholder="От 8 символов: буквы (Аа), цифра и спецсимвол"
+                  />
+                  <button
+                    type="button"
+                    class="password-visibility"
+                    data-password-toggle="password-new"
+                    aria-label="Показать новый пароль"
+                    aria-pressed="false"
+                    >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+                      <circle cx="12" cy="12" r="3" />
+                      <path class="password-eye-slash" d="m3 3 18 18" />
+                    </svg>
+                  </button
+                  >
+                  </div>
+                </div>
+                <div class="password-field">
+                <label for="password-repeat">Повторите новый пароль</label>
+                <div class="password-input-wrap">
+                  <input
+                    id="password-repeat"
+                    name="passwordConfirmation"
+                    type="password"
+                    autocomplete="new-password"
+                    required
+                    minlength="8"
+                    maxlength="72"
+                    placeholder="Введите пароль ещё раз"
+                  />
+                  <button
+                    type="button"
+                    class="password-visibility"
+                    data-password-toggle="password-repeat"
+                    aria-label="Показать подтверждение пароля"
+                    aria-pressed="false"
+                    >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+                      <circle cx="12" cy="12" r="3" />
+                      <path class="password-eye-slash" d="m3 3 18 18" />
+                    </svg>
+                  </button
+                  >
+                  </div>
+                </div>
+                <button class="profile-primary password-submit" type="submit"
+                  >Сохранить новый пароль <span aria-hidden="true">↗</span></button
+                >
+                <p id="password-status" role="status" aria-live="polite"></p>
+              </form>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+    <button class="profile-to-top" type="button" aria-label="Вернуться наверх" title="Наверх" hidden
+      >↑</button
+    >
+      <script src="/js/account.js?v=3" defer></script>
+  </body>
+</html>
+
